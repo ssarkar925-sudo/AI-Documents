@@ -64,6 +64,7 @@ export const PipelineRecipeSchema = z.object({
   aiBgReplace: z.enum(['none', 'white', 'light-gray', 'passport-blue']).optional().default('none'),
   autoQuad: z.boolean().optional().default(false),
   autoOrient: z.boolean().optional().default(true),
+  aadhaarCutoutOnly: z.boolean().optional().default(false),
   watermark: z.enum(['none', 'copy-only', 'self-attested', 'draft']).optional().default('none'),
   redactions: z.array(CropRectSchema).max(20).optional().default([]),
 });
@@ -124,10 +125,32 @@ export const PrinterProfileSchema = z.object({
 });
 export type PrinterProfile = z.infer<typeof PrinterProfileSchema> & { id: string };
 
+export const PortalExportSchema = z.object({
+  targetMaxKb: z.number().min(5).max(1000).default(50),
+  targetWidthPx: z.number().min(40).max(4000).optional(),
+  targetHeightPx: z.number().min(40).max(4000).optional(),
+  isSignature: z.boolean().optional().default(false),
+});
+export type PortalExportRequest = z.infer<typeof PortalExportSchema>;
+export type PortalExportRequestInput = z.input<typeof PortalExportSchema>;
+
+export const ShopPricingSchema = z.object({
+  currency: z.string().min(1).max(8).default('₹'),
+  docClean: z.number().min(0).max(10000).default(5),
+  docColor: z.number().min(0).max(10000).default(10),
+  idCard: z.number().min(0).max(10000).default(15),
+  aadhaarPan: z.number().min(0).max(10000).default(20),
+  passport8up: z.number().min(0).max(10000).default(40),
+  photo4x6: z.number().min(0).max(10000).default(30),
+  portalExport: z.number().min(0).max(10000).default(10),
+});
+export type ShopPricing = z.infer<typeof ShopPricingSchema>;
+
 export interface ShopStats {
   date: string;
   sheetsPrintedToday: number;
   jobsCompletedToday: number;
+  revenueToday: number;
 }
 
 export type DpiStatus = 'ok' | 'warn' | 'low';

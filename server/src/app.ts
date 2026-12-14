@@ -8,6 +8,7 @@ import cors from 'cors';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import multer from 'multer';
 import {
+  exportPortalOptimizedJpeg,
   getConfiguredAiProviders,
   processJobItems,
   splitImageBuffer,
@@ -17,9 +18,11 @@ import { generateCalibrationSheetPdf, renderSheetOutput } from './sheetEngine.js
 import { ShopStore } from './shopStore.js';
 import {
   HttpError,
+  PortalExportSchema,
   PrinterProfileSchema,
   ProcessRequestSchema,
   RenderSheetRequestSchema,
+  ShopPricingSchema,
 } from './types.js';
 
 const execFileAsync = promisify(execFile);
@@ -120,6 +123,24 @@ async function acquireWindowsWiaScan(): Promise<
   }
 }
 
+function getLanIpv4Address(): string | null {
+  const nets = os.networkInterfaces();
+  const candidates: string[] = [];
+  for (const addrs of Object.values(nets)) {
+    if (!addrs) continue;
+    for (const addr of addrs) {
+      if (addr.family !== 'IPv4' || addr.internal) continue;
+      // Skip link-local APIPA addresses
+      if (addr.address.startsWith('169.254.')) continue;
+      candidates.push(addr.address);
+    }
+  }
+  const privateLan = candidates.find(
+    (ip) => ip.startsWith('192.168.') || ip.startsWith('10.') || /^172\.(1[6-9]|2\d|3[01])\./.test(ip),
+  );
+  return privateLan ?? candidates[0] ?? null;
+}
+
 const ALLOWED_EXTENSIONS = new Set([
   '.jpg',
   '.jpeg',
@@ -179,18 +200,95 @@ export function createApp(options: CreateAppOptions = {}) {
       aiProvider,
       configuredProviders,
       ttlSeconds: jobManager.ttlSeconds,
+      pinRequired: Boolean(process.env.SHOP_PIN?.trim()),
     });
   });
+
+  // Verify optional Shop PIN
+  app.post('/api/auth/verify-pin', (req: Request, res: Response) => {
+    const configuredPin = process.env.SHOP_PIN?.trim() || '';
+    if (!configuredPin) {
+      res.json({ ok: true, pinRequired: false });
+      return;
+    }
+    const provided = typeof req.body?.pin === 'string' ? req.body.pin.trim() : '';
+    if (provided === configuredPin) {
+      res.json({ ok: true, pinRequired: true });
+      return;
+    }
+    res.status(401).json({ ok: false, error: 'Invalid Shop PIN' });
+  });
+
+  // Optional SHOP_PIN protection for counter & shop endpoints
+  const requireShopPin = (req: Request, res: Response, next: NextFunction) => {
+    const configuredPin = process.env.SHOP_PIN?.trim() || '';
+    if (!configuredPin) {
+      next();
+      return;
+    }
+
+    const fullPath = `${req.baseUrl}${req.path}`;
+    const uploadMatch = /^\/api\/jobs\/([^/]+)\/upload\/?$/.exec(fullPath);
+    if (req.method === 'POST' && uploadMatch) {
+      const jobId = decodeURIComponent(uploadMatch[1]);
+      const token =
+        (typeof req.query.token === 'string' && req.query.token.trim()) ||
+        (typeof req.body?.token === 'string' && req.body.token.trim()) ||
+        '';
+      if (token && jobManager.verifyUploadToken(jobId, token)) {
+        next();
+        return;
+      }
+    }
+
+    const providedPin = req.get('x-shop-pin')?.trim() || '';
+    if (providedPin === configuredPin) {
+      next();
+      return;
+    }
+
+    // Browser <img> tags and EventSource cannot attach custom headers
+    if (
+      req.method === 'GET' &&
+      (/^\/api\/jobs\/[^/]+\/items\/[^/]+\/(proxy|processed)\/?$/.test(fullPath) ||
+        /^\/api\/jobs\/[^/]+\/events\/?$/.test(fullPath))
+    ) {
+      next();
+      return;
+    }
+
+    res.status(401).json({ error: 'Shop PIN required or invalid' });
+  };
+
+  app.use('/api/jobs', requireShopPin);
+  app.use('/api/shop', requireShopPin);
 
   // Create ephemeral job
   app.post('/api/jobs', async (req: Request, res: Response, next: NextFunction) => {
     try {
+      const envPublicBaseUrl = process.env.PUBLIC_BASE_URL?.trim().replace(/\/+$/, '');
       const origin = typeof req.headers.origin === 'string' ? req.headers.origin : '';
       const host = req.get('host');
-      const baseUrl =
-        typeof req.body?.baseUrl === 'string' && req.body.baseUrl
-          ? req.body.baseUrl
-          : origin || (host ? `${req.protocol}://${host}` : '');
+      const requestedBase =
+        typeof req.body?.baseUrl === 'string' && req.body.baseUrl.trim()
+          ? req.body.baseUrl.trim()
+          : '';
+
+      let baseUrl = envPublicBaseUrl || requestedBase || origin || (host ? `${req.protocol}://${host}` : '');
+      if (!envPublicBaseUrl && baseUrl) {
+        try {
+          const parsedUrl = new URL(baseUrl);
+          if (parsedUrl.hostname === 'localhost' || parsedUrl.hostname === '127.0.0.1') {
+            const lanIp = getLanIpv4Address();
+            if (lanIp) {
+              parsedUrl.hostname = lanIp;
+            }
+          }
+          baseUrl = parsedUrl.toString().replace(/\/+$/, '');
+        } catch {
+          // Keep raw baseUrl if non-URL
+        }
+      }
 
       const job = await jobManager.createJob(baseUrl);
       res.status(201).json(job);
@@ -536,7 +634,7 @@ export function createApp(options: CreateAppOptions = {}) {
         renderInput.format === 'batch-pdf' ||
         renderInput.format === 'jpeg'
       ) {
-        await shopStore.recordSheetPrinted(job.jobId, rendered.pageCount);
+        await shopStore.recordSheetPrinted(job.jobId, rendered.pageCount, renderInput.preset);
       }
 
       res.setHeader('Cache-Control', 'no-store');
@@ -551,6 +649,48 @@ export function createApp(options: CreateAppOptions = {}) {
       next(err);
     }
   });
+
+  // Portal Ready Optimizer: resize & iteratively compress JPEG under strict KB limits
+  app.post(
+    '/api/jobs/:jobId/items/:itemId/portal-export',
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const jobId = param(req.params.jobId);
+        const itemId = param(req.params.itemId);
+        const job = jobManager.getJob(jobId);
+        const item = job?.items.find((i) => i.itemId === itemId);
+        if (!job || !item) {
+          res.status(404).json({ error: 'Job or item not found' });
+          return;
+        }
+
+        const parsed = PortalExportSchema.safeParse(req.body ?? {});
+        if (!parsed.success) {
+          res.status(400).json({ error: 'Invalid portal-export payload', details: parsed.error.flatten() });
+          return;
+        }
+
+        jobManager.touchJob(job.jobId);
+        const result = await exportPortalOptimizedJpeg(item, parsed.data);
+        await shopStore.recordPortalExport(job.jobId);
+
+        const safeBase = path.parse(item.filename || 'document').name.replace(/[^a-zA-Z0-9_-]/g, '_');
+        res.setHeader('Cache-Control', 'no-store');
+        res.setHeader('Content-Type', 'image/jpeg');
+        res.setHeader(
+          'Content-Disposition',
+          `inline; filename="${safeBase}-portal-${result.width}x${result.height}.jpg"`,
+        );
+        res.setHeader('X-Final-Size-Bytes', String(result.sizeBytes));
+        res.setHeader('X-Final-Quality', String(result.quality));
+        res.setHeader('X-Final-Width', String(result.width));
+        res.setHeader('X-Final-Height', String(result.height));
+        res.send(result.buffer);
+      } catch (err) {
+        next(err);
+      }
+    },
+  );
 
   // Shop Printer Profiles & Daily Stats
   app.get('/api/shop/profiles', async (_req: Request, res: Response, next: NextFunction) => {
@@ -596,6 +736,128 @@ export function createApp(options: CreateAppOptions = {}) {
     try {
       const stats = await shopStore.getStats();
       res.json(stats);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get('/api/shop/pricing', async (_req: Request, res: Response, next: NextFunction) => {
+    try {
+      const pricing = await shopStore.getPricing();
+      res.json({ pricing });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.put('/api/shop/pricing', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const parsed = ShopPricingSchema.partial().safeParse(req.body ?? {});
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid pricing configuration', details: parsed.error.flatten() });
+        return;
+      }
+      const pricing = await shopStore.updatePricing(parsed.data);
+      res.json({ pricing });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Silent Windows Print Bridge (no browser print-margin dialog)
+  app.post('/api/shop/print-silent', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const jobId = typeof req.body?.jobId === 'string' ? req.body.jobId : '';
+      const job = jobManager.getJob(jobId);
+      if (!job) {
+        res.status(404).json({ error: 'Job not found or expired' });
+        return;
+      }
+
+      const parsedSheet = RenderSheetRequestSchema.safeParse(req.body?.sheetPayload ?? {});
+      if (!parsedSheet.success) {
+        res.status(400).json({ error: 'Invalid sheetPayload', details: parsedSheet.error.flatten() });
+        return;
+      }
+
+      if (process.platform !== 'win32') {
+        res.status(400).json({
+          available: false,
+          reason: 'Silent Windows printing is only available on Windows PCs',
+        });
+        return;
+      }
+
+      const printerName = typeof req.body?.printerName === 'string' ? req.body.printerName.trim() : '';
+      if (!printerName) {
+        res.status(400).json({
+          available: false,
+          reason: 'printerName is required for silent printing',
+        });
+        return;
+      }
+
+      const bridgeScript = path.resolve(SERVER_ROOT, '..', 'scripts', 'print-bridge.ps1');
+      if (!fs.existsSync(bridgeScript)) {
+        res.status(400).json({
+          available: false,
+          reason: 'Windows print bridge script (scripts/print-bridge.ps1) not found',
+        });
+        return;
+      }
+
+      const renderInput = { ...parsedSheet.data, format: 'pdf' as const };
+      if (renderInput.printerProfileId) {
+        const profile = await shopStore.getProfileById(renderInput.printerProfileId);
+        if (profile) {
+          if (req.body?.sheetPayload?.offsetXmm === undefined) {
+            renderInput.offsetXmm = profile.offsetXmm;
+          }
+          if (req.body?.sheetPayload?.offsetYmm === undefined) {
+            renderInput.offsetYmm = profile.offsetYmm;
+          }
+        }
+      }
+
+      const rendered = await renderSheetOutput(job, renderInput);
+      const tmpPdf = path.join(os.tmpdir(), `docprint_silent_${Date.now()}.pdf`);
+      await fsPromises.writeFile(tmpPdf, rendered.buffer);
+
+      try {
+        await execFileAsync(
+          'powershell.exe',
+          [
+            '-NoProfile',
+            '-NonInteractive',
+            '-ExecutionPolicy',
+            'Bypass',
+            '-File',
+            bridgeScript,
+            '-PdfPath',
+            tmpPdf,
+            '-PrinterName',
+            printerName,
+          ],
+          { timeout: 25_000 },
+        );
+        await shopStore.recordSheetPrinted(job.jobId, rendered.pageCount, renderInput.preset);
+        res.json({
+          ok: true,
+          available: true,
+          printed: true,
+          printerName,
+          pageCount: rendered.pageCount,
+        });
+      } catch (err) {
+        const reason =
+          err instanceof Error ? err.message : 'Silent print spooler failed';
+        res.status(400).json({
+          available: false,
+          reason,
+        });
+      } finally {
+        await fsPromises.rm(tmpPdf, { force: true }).catch(() => undefined);
+      }
     } catch (err) {
       next(err);
     }

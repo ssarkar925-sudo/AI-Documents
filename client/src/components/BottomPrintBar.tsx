@@ -9,8 +9,10 @@ interface BottomPrintBarProps {
   itemCount: number;
   profiles: PrinterProfile[];
   activeProfileId: string | null;
+  silentPrint: boolean;
   printing: boolean;
   exporting: 'pdf' | 'jpeg' | 'batch-pdf' | null;
+  onToggleSilentPrint: (enabled: boolean) => void;
   onSelectProfile: (profileId: string) => void;
   onExportJpg: () => void;
   onExportPdf: () => void;
@@ -25,8 +27,10 @@ export const BottomPrintBar: React.FC<BottomPrintBarProps> = ({
   itemCount,
   profiles,
   activeProfileId,
+  silentPrint,
   printing,
   exporting,
+  onToggleSilentPrint,
   onSelectProfile,
   onExportJpg,
   onExportPdf,
@@ -133,6 +137,19 @@ export const BottomPrintBar: React.FC<BottomPrintBarProps> = ({
           )}
           <span>Export PDF</span>
         </button>
+
+        <label
+          className="inline-flex items-center gap-1 text-[11px] font-medium text-[#475569] cursor-pointer px-1.5"
+          title="Attempt silent Windows print bridge before browser print dialog"
+        >
+          <input
+            type="checkbox"
+            checked={silentPrint}
+            onChange={(e) => onToggleSilentPrint(e.target.checked)}
+            className="rounded border-[#CBD5E1] text-[#2563EB] focus:ring-[#2563EB]"
+          />
+          <span>Silent Print</span>
+        </label>
 
         <button
           type="button"

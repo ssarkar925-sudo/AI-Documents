@@ -1,0 +1,52 @@
+# DocPrint Studio
+
+Print-shop document, ID card, passport photo, and government-portal image workstation with 300 DPI PDF/JPEG imposition, ephemeral privacy wiping (30-minute TTL + one-click End & Wipe), and mobile QR intake.
+
+## Local Quickstart
+
+```bash
+npm run install:all
+npm run dev
+```
+
+- **Server**: `http://localhost:3001` (binds `0.0.0.0` by default via `HOST`)
+- **Client**: `http://localhost:5173`
+
+Run tests and production build:
+
+```bash
+npm test
+npm run build
+```
+
+## LAN Mobile QR Intake
+
+When running on a print-shop PC, `POST /api/jobs` inspects the request origin/host:
+- If `PUBLIC_BASE_URL` is set (for cloud deployments or custom domains, e.g. `https://print.myshop.com`), QR codes use that URL directly.
+- Otherwise, if the counter browser opened `localhost` or `127.0.0.1`, the backend automatically detects the PC's primary non-internal IPv4 LAN address (e.g. `192.168.1.x`) so phones on the same Wi-Fi can scan and upload immediately.
+
+## Optional Shop Counter Lock (`SHOP_PIN`)
+
+Set `SHOP_PIN=1234` in `server/.env` (or cloud environment variables) to lock counter & shop endpoints behind a PIN screen:
+- `GET /api/health` exposes `pinRequired: true`.
+- Counter clients authenticate via `POST /api/auth/verify-pin` and send the `x-shop-pin` header.
+- Phone QR uploads (`POST /api/jobs/:jobId/upload?token=...`) continue working for customers using the job's one-time upload token without needing the shop PIN.
+
+## Cloud AI Providers & Local CV Fallback
+
+Set any of `GEMINI_API_KEY`, `OPENAI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`, or `CLOUD_AI_ENDPOINT` in `server/.env` for smart Vision quad detection and Aadhaar cutout notes. Without external keys, DocPrint Studio runs its built-in high-speed local CV pipeline (`sharp` + projective warp + illumination deshadow + adaptive binarization).
+
+## Windows Silent Print Bridge
+
+On Windows PCs, `POST /api/shop/print-silent` renders a 300 DPI sheet PDF and invokes `scripts/print-bridge.ps1` (supports SumatraPDF `-print-to`, Adobe Reader, or Windows `PrintTo`).
+
+## Cloud Deployment (Docker / Render)
+
+Build and run with Docker:
+
+```bash
+docker build -t docprint-studio .
+docker run -p 3001:3001 -e PUBLIC_BASE_URL=https://your-domain.example docprint-studio
+```
+
+Or deploy directly via the included `render.yaml` Blueprint.

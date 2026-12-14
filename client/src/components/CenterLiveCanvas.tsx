@@ -9,6 +9,7 @@ import {
   RefreshCw,
   RotateCcw,
   RotateCw,
+  ScanFace,
   Scissors,
   ShieldAlert,
   Sparkles,
@@ -90,6 +91,7 @@ export const CenterLiveCanvas: React.FC<CenterLiveCanvasProps> = ({
   const [zoom, setZoom] = useState<number>(1);
   const [splitPos, setSplitPos] = useState<number>(0.5);
   const [maskMode, setMaskMode] = useState<boolean>(false);
+  const [showBiometricGuide, setShowBiometricGuide] = useState<boolean>(false);
   const [draftMask, setDraftMask] = useState<CropRect | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const draggingPinRef = useRef<number | null>(null);
@@ -419,6 +421,25 @@ export const CenterLiveCanvas: React.FC<CenterLiveCanvasProps> = ({
               <span>Split 2-in-1</span>
             </button>
 
+            {((recipe?.mode ?? baseMode) === 'photo' ||
+              preset === 'passport-8up-4x6' ||
+              preset === 'passport-bg-4x6') && (
+              <button
+                type="button"
+                disabled={!item}
+                onClick={() => setShowBiometricGuide((v) => !v)}
+                className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border transition-colors ${
+                  showBiometricGuide
+                    ? 'bg-[#EFF6FF] border-[#2563EB] text-[#1D4ED8]'
+                    : 'bg-[#FFFFFF] border-[#E2E8F0] text-[#475569] hover:bg-[#F8FAFC]'
+                } disabled:opacity-40`}
+                title="Toggle biometric passport crown (10%), eye-line (40%), and chin (70%) guides"
+              >
+                <ScanFace className="w-3 h-3" />
+                <span>Eye/Head Guide</span>
+              </button>
+            )}
+
             <div className="h-4 w-px bg-[#E2E8F0]" />
 
             <button
@@ -614,6 +635,44 @@ export const CenterLiveCanvas: React.FC<CenterLiveCanvasProps> = ({
                   }}
                   className="max-h-[calc(100vh-18.5rem)] max-w-full w-auto h-auto object-contain block bg-[#FFFFFF]"
                 />
+
+                {/* Biometric Passport Eye/Head Guide Overlay */}
+                {showBiometricGuide &&
+                  !holdBefore &&
+                  ((recipe?.mode ?? baseMode) === 'photo' ||
+                    preset === 'passport-8up-4x6' ||
+                    preset === 'passport-bg-4x6') && (
+                    <div className="absolute inset-0 pointer-events-none z-20">
+                      <div
+                        className="absolute left-0 right-0 border-t border-dashed border-[#2563EB]"
+                        style={{ top: '10%' }}
+                      >
+                        <span className="ml-1.5 px-1 bg-[#FFFFFF]/90 text-[9px] font-bold text-[#1D4ED8] rounded">
+                          Crown 10%
+                        </span>
+                      </div>
+                      <div
+                        className="absolute left-0 right-0 border-t-2 border-dashed border-[#10B981]"
+                        style={{ top: '40%' }}
+                      >
+                        <span className="ml-1.5 px-1 bg-[#FFFFFF]/90 text-[9px] font-bold text-[#047857] rounded">
+                          Eye Line 40%
+                        </span>
+                      </div>
+                      <div
+                        className="absolute left-0 right-0 border-t border-dashed border-[#2563EB]"
+                        style={{ top: '70%' }}
+                      >
+                        <span className="ml-1.5 px-1 bg-[#FFFFFF]/90 text-[9px] font-bold text-[#1D4ED8] rounded">
+                          Chin 70%
+                        </span>
+                      </div>
+                      <div
+                        className="absolute left-1/2 -translate-x-1/2 rounded-full border border-dashed border-[#2563EB]/60"
+                        style={{ top: '10%', width: '54%', height: '60%' }}
+                      />
+                    </div>
+                  )}
 
                 {/* Split Before/After Curtain */}
                 {splitCompare && !holdBefore && hasProcessed && (

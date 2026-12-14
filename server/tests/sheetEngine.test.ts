@@ -9,6 +9,7 @@ import {
   CR80_HEIGHT_MM,
   CR80_WIDTH_MM,
   PAPER_SPECS,
+  buildCutMarksSvg,
   computeSheetLayout,
   generateCalibrationSheetPdf,
   getFittedContentBoundsMm,
@@ -433,5 +434,21 @@ describe('SheetEngine (300 DPI Imposition & Exact MediaBox)', () => {
     expect(sideBySideId.cells).toHaveLength(2);
     expect(sideBySideId.cells[0].xMm).toBeLessThan(sideBySideId.cells[1].xMm);
     expect(sideBySideId.cells[0].yMm).toBeCloseTo(sideBySideId.cells[1].yMm, 2);
+
+    // Side-by-side landscape document renders vertical center divider; portrait renders horizontal divider
+    const sideSvg = buildCutMarksSvg(sideBySideDoc);
+    const midX = Math.round(sideBySideDoc.sheetWidthPx / 2);
+    expect(sideSvg).toContain(`x1="${midX}"`);
+    expect(sideSvg).toContain(`x2="${midX}"`);
+    expect(sideSvg).toContain('stroke-dasharray="14,10"');
+
+    const upDownDoc = computeSheetLayout(
+      { preset: 'doc-clean-a4', format: 'pdf', pageLayout: 'up-down' },
+      items.slice(0, 2),
+    );
+    const upDownSvg = buildCutMarksSvg(upDownDoc);
+    const midY = Math.round(upDownDoc.sheetHeightPx / 2);
+    expect(upDownSvg).toContain(`y1="${midY}"`);
+    expect(upDownSvg).toContain(`y2="${midY}"`);
   });
 });

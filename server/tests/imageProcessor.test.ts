@@ -7,6 +7,7 @@ import {
   detectAutoOrientationAndType,
   detectDocumentQuad,
   detectPhotoInBlankScan,
+  exportPortalOptimizedJpeg,
   getConfiguredAiProviders,
   processJobItem,
   splitImageBuffer,
@@ -591,5 +592,86 @@ describe('ImageProcessor (Cloud AI / CV Pipeline)', () => {
       aiBgReplace: 'none',
     });
     expect(tsRes.result.height).toBe(Math.round(0.92 * 300));
+  });
+
+  it('crops bottom cutout when aadhaarCutoutOnly is true on tall slip and optimizes portal JPEG under KB target', async () => {
+    const tallSlip = await sharp({
+      create: { width: 300, height: 500, channels: 3, background: { r: 245, g: 245, b: 245 } },
+    })
+      .composite([
+        {
+          input: await sharp({
+            create: { width: 260, height: 120, channels: 3, background: { r: 180, g: 40, b: 40 } },
+          })
+            .png()
+            .toBuffer(),
+          left: 20,
+          top: 25,
+        },
+        {
+          input: await sharp({
+            create: { width: 260, height: 150, channels: 3, background: { r: 30, g: 70, b: 140 } },
+          })
+            .png()
+            .toBuffer(),
+          left: 20,
+          top: 320,
+        },
+      ])
+      .png()
+      .toBuffer();
+
+    const jobView = await manager.createJob();
+    const slipItem = await manager.addFileToJob(jobView.jobId, {
+      buffer: tallSlip,
+      filename: 'eaadhaar.png',
+      mimeType: 'image/png',
+    });
+
+    const cutoutRes = await processJobItem(
+      manager.getJob(jobView.jobId)!,
+      slipItem,
+      'aadhaar-pan-a4',
+      {
+        mode: 'id',
+        aadhaarCutoutOnly: true,
+        autoQuad: false,
+      },
+    );
+    expect(cutoutRes.result.width).toBeGreaterThan(200);
+    expect(cutoutRes.result.width).toBeLessThanOrEqual(Math.round(0.94 * 300));
+    expect(cutoutRes.result.height).toBeLessThanOrEqual(Math.round(0.36 * 500));
+    expect(cutoutRes.result.width).toBeGreaterThan(cutoutRes.result.height);
+    expect(cutoutRes.result.aiNotes.join(' ')).toContain('Aadhaar');
+
+    // Portal Ready Optimizer: noisy high-res signature constrained to <= 25 KB & 400x160
+    const rawNoise = Buffer.alloc(1000 * 400 * 3);
+    for (let i = 0; i < rawNoise.length; i += 3) {
+      rawNoise[i] = (i * 17) % 256;
+      rawNoise[i + 1] = (i * 31) % 256;
+      rawNoise[i + 2] = (i * 47) % 256;
+    }
+    const sigBuf = await sharp(rawNoise, { raw: { width: 1000, height: 400, channels: 3 } })
+      .png()
+      .toBuffer();
+
+    const sigItem = await manager.addFileToJob(jobView.jobId, {
+      buffer: sigBuf,
+      filename: 'signature.png',
+      mimeType: 'image/png',
+    });
+
+    const exported = await exportPortalOptimizedJpeg(sigItem, {
+      targetMaxKb: 25,
+      targetWidthPx: 400,
+      targetHeightPx: 160,
+      isSignature: true,
+    });
+    expect(exported.sizeBytes).toBeLessThanOrEqual(25 * 1024);
+    expect(exported.width).toBe(400);
+    expect(exported.height).toBe(160);
+    expect(exported.quality).toBeGreaterThanOrEqual(15);
+    const meta = await sharp(exported.buffer).metadata();
+    expect(meta.format).toBe('jpeg');
   });
 });

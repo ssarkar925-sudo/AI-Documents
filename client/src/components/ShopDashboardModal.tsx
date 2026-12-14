@@ -1,25 +1,29 @@
 import React, { useEffect, useState } from 'react';
-import { BarChart3, Check, Plus, Printer, RefreshCw, Trash2, X } from 'lucide-react';
-import { DocOutputMode, PaperSize, PrinterProfile, ShopStats } from '../types';
+import { BarChart3, Check, IndianRupee, Plus, Printer, RefreshCw, Save, Trash2, X } from 'lucide-react';
+import { DocOutputMode, PaperSize, PrinterProfile, ShopPricing, ShopStats } from '../types';
 
 interface ShopDashboardModalProps {
   stats: ShopStats;
+  pricing: ShopPricing;
   profiles: PrinterProfile[];
   activeProfileId: string | null;
   onSelectProfile: (profileId: string) => void;
   onSaveProfile: (profile: Omit<PrinterProfile, 'id'>) => Promise<void>;
   onDeleteProfile: (id: string) => Promise<void>;
+  onSavePricing: (pricing: ShopPricing) => Promise<void>;
   onRefreshStats: () => Promise<void>;
   onClose: () => void;
 }
 
 export const ShopDashboardModal: React.FC<ShopDashboardModalProps> = ({
   stats,
+  pricing,
   profiles,
   activeProfileId,
   onSelectProfile,
   onSaveProfile,
   onDeleteProfile,
+  onSavePricing,
   onRefreshStats,
   onClose,
 }) => {
@@ -31,7 +35,13 @@ export const ShopDashboardModal: React.FC<ShopDashboardModalProps> = ({
   const [offsetYmm, setOffsetYmm] = useState(0);
   const [scalePercent, setScalePercent] = useState(100);
   const [saving, setSaving] = useState(false);
+  const [savingPrices, setSavingPrices] = useState(false);
+  const [draftPricing, setDraftPricing] = useState<ShopPricing>(pricing);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setDraftPricing(pricing);
+  }, [pricing]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -121,7 +131,7 @@ export const ShopDashboardModal: React.FC<ShopDashboardModalProps> = ({
                 <span>Refresh</span>
               </button>
             </div>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-3 gap-3">
               <div className="bg-[#FFFFFF] border border-[#E2E8F0] rounded-md p-3">
                 <div className="text-[11px] font-medium text-[#475569]">
                   Sheets Printed Today
@@ -138,6 +148,72 @@ export const ShopDashboardModal: React.FC<ShopDashboardModalProps> = ({
                   {stats.jobsCompletedToday}
                 </div>
               </div>
+              <div className="bg-[#ECFDF5] border border-[#A7F3D0] rounded-md p-3">
+                <div className="text-[11px] font-medium text-[#047857] flex items-center gap-1">
+                  <IndianRupee className="w-3 h-3" />
+                  <span>Today&apos;s Revenue</span>
+                </div>
+                <div className="text-2xl font-bold text-[#047857] font-mono mt-0.5">
+                  {pricing.currency}{stats.revenueToday ?? 0}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Editable Preset Pricing */}
+          <div className="bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg p-3 space-y-2.5">
+            <div className="flex items-center justify-between">
+              <h4 className="text-xs font-bold uppercase tracking-wider text-[#0F172A]">
+                Preset Pricing ({draftPricing.currency})
+              </h4>
+              <button
+                type="button"
+                disabled={savingPrices}
+                onClick={async () => {
+                  setSavingPrices(true);
+                  try {
+                    await onSavePricing(draftPricing);
+                  } finally {
+                    setSavingPrices(false);
+                  }
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-[11px] font-semibold disabled:opacity-50"
+              >
+                <Save className="w-3 h-3" />
+                <span>{savingPrices ? 'Saving...' : 'Save Prices'}</span>
+              </button>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              {(
+                [
+                  { key: 'docClean', label: 'Doc B&W' },
+                  { key: 'docColor', label: 'Doc Color' },
+                  { key: 'idCard', label: 'ID Card' },
+                  { key: 'aadhaarPan', label: 'Aadhaar+PAN' },
+                  { key: 'passport8up', label: 'Passport 8x' },
+                  { key: 'photo4x6', label: 'Photo 4x6' },
+                  { key: 'portalExport', label: 'Portal KB' },
+                ] as Array<{ key: keyof Omit<ShopPricing, 'currency'>; label: string }>
+              ).map(({ key, label }) => (
+                <div key={key} className="bg-[#FFFFFF] border border-[#E2E8F0] rounded p-1.5">
+                  <label className="block text-[10px] font-medium text-[#475569]">
+                    {label}
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={10000}
+                    value={draftPricing[key]}
+                    onChange={(e) =>
+                      setDraftPricing((prev) => ({
+                        ...prev,
+                        [key]: Math.max(0, Number(e.target.value)),
+                      }))
+                    }
+                    className="w-full mt-0.5 text-xs font-mono font-semibold text-[#0F172A] focus:outline-none"
+                  />
+                </div>
+              ))}
             </div>
           </div>
 

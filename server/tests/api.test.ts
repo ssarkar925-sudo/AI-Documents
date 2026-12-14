@@ -237,4 +237,95 @@ describe('DocPrint Studio REST API Integration', () => {
       expect(String(scanFail.body.reason)).not.toContain('powershell.exe');
     }
   });
+
+  it('supports portal-export, shop pricing & revenueToday, silent-print fallback, and optional SHOP_PIN', async () => {
+    // 1. Update pricing
+    const initialPricing = await request(app).get('/api/shop/pricing').expect(200);
+    expect(initialPricing.body.pricing.currency).toBe('₹');
+
+    const updatedPricing = await request(app)
+      .put('/api/shop/pricing')
+      .send({ docClean: 12, portalExport: 15 })
+      .expect(200);
+    expect(updatedPricing.body.pricing.docClean).toBe(12);
+    expect(updatedPricing.body.pricing.portalExport).toBe(15);
+
+    // 2. Create job & upload test image
+    const jobRes = await request(app).post('/api/jobs').expect(201);
+    const { jobId, qrUploadUrl } = jobRes.body;
+    const uploadToken = new URL(qrUploadUrl).searchParams.get('token');
+    expect(uploadToken).toBeTruthy();
+
+    const imgBuf = await sharp({
+      create: { width: 800, height: 600, channels: 3, background: { r: 220, g: 225, b: 235 } },
+    })
+      .png()
+      .toBuffer();
+
+    const up = await request(app)
+      .post(`/api/jobs/${jobId}/upload`)
+      .attach('files', imgBuf, 'doc.png')
+      .expect(201);
+    const itemId = up.body.uploaded[0].itemId;
+
+    // 3. Portal Ready Optimizer endpoint
+    const portalRes = await request(app)
+      .post(`/api/jobs/${jobId}/items/${itemId}/portal-export`)
+      .send({ targetMaxKb: 30, targetWidthPx: 400, targetHeightPx: 300, isSignature: true })
+      .expect(200);
+    expect(portalRes.headers['content-type']).toContain('image/jpeg');
+    expect(Number(portalRes.headers['x-final-size-bytes'])).toBeLessThanOrEqual(30 * 1024);
+    expect(portalRes.headers['x-final-width']).toBe('400');
+    expect(portalRes.headers['x-final-height']).toBe('300');
+
+    // Render 1 sheet of doc-clean-a4 -> adds 12 to revenueToday (total 15 + 12 = 27)
+    await request(app)
+      .post(`/api/jobs/${jobId}/render-sheet`)
+      .send({ preset: 'doc-clean-a4', format: 'pdf' })
+      .expect(200);
+
+    const statsAfter = await request(app).get('/api/shop/stats').expect(200);
+    expect(statsAfter.body.revenueToday).toBe(27);
+
+    // 4. Silent Windows print bridge safe fallback (missing/nonexistent printer)
+    const printMissing = await request(app)
+      .post('/api/shop/print-silent')
+      .send({ jobId, sheetPayload: { preset: 'doc-clean-a4', format: 'pdf' } })
+      .expect(400);
+    expect(printMissing.body.available).toBe(false);
+
+    // 5. Optional SHOP_PIN lock + mobile ?token= bypass
+    process.env.SHOP_PIN = '4321';
+    try {
+      const healthPin = await request(app).get('/api/health').expect(200);
+      expect(healthPin.body.pinRequired).toBe(true);
+
+      await request(app).post('/api/auth/verify-pin').send({ pin: '0000' }).expect(401);
+      await request(app).post('/api/auth/verify-pin').send({ pin: '4321' }).expect(200);
+
+      await request(app).post('/api/jobs').expect(401);
+      await request(app).get('/api/shop/stats').expect(401);
+
+      const authedJob = await request(app)
+        .post('/api/jobs')
+        .set('x-shop-pin', '4321')
+        .expect(201);
+      const pinJobId = authedJob.body.jobId;
+      const pinToken = new URL(authedJob.body.qrUploadUrl).searchParams.get('token');
+
+      // Upload without PIN and without token -> 401
+      await request(app)
+        .post(`/api/jobs/${pinJobId}/upload`)
+        .attach('files', imgBuf, 'blocked.png')
+        .expect(401);
+
+      // Mobile QR upload with valid ?token= succeeds without x-shop-pin
+      await request(app)
+        .post(`/api/jobs/${pinJobId}/upload?token=${encodeURIComponent(pinToken!)}`)
+        .attach('files', imgBuf, 'mobile.png')
+        .expect(201);
+    } finally {
+      delete process.env.SHOP_PIN;
+    }
+  });
 });

@@ -1,15 +1,55 @@
 import {
+  HealthStatus,
   JobInfo,
   JobItem,
   PipelineRecipe,
+  PortalExportResult,
   PresetId,
   PrinterProfile,
   ProcessResponse,
   RenderSheetPayload,
+  ShopPricing,
   ShopStats,
   SlotType,
 } from './types';
 import { createDefaultRecipe } from './presets';
+
+const PIN_STORAGE_KEY = 'docprint_shop_pin';
+
+export function getApiShopPin(): string {
+  try {
+    return typeof sessionStorage !== 'undefined'
+      ? sessionStorage.getItem(PIN_STORAGE_KEY) || ''
+      : '';
+  } catch {
+    return '';
+  }
+}
+
+export function setApiShopPin(pin: string): void {
+  try {
+    if (typeof sessionStorage === 'undefined') return;
+    if (pin) {
+      sessionStorage.setItem(PIN_STORAGE_KEY, pin);
+    } else {
+      sessionStorage.removeItem(PIN_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage restriction
+  }
+}
+
+function apiFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
+  const pin = getApiShopPin();
+  if (!pin) {
+    return fetch(input, init);
+  }
+  const headers = new Headers(init.headers ?? {});
+  if (!headers.has('x-shop-pin')) {
+    headers.set('x-shop-pin', pin);
+  }
+  return fetch(input, { ...init, headers });
+}
 
 export function normalizeItem(jobId: string, raw: Record<string, unknown>): JobItem {
   const itemId = String(raw.itemId ?? raw.id ?? '');
@@ -69,8 +109,25 @@ export function normalizeItem(jobId: string, raw: Record<string, unknown>): JobI
   };
 }
 
+export async function fetchHealth(): Promise<HealthStatus> {
+  const res = await fetch('/api/health');
+  if (!res.ok) {
+    throw new Error(`Health check failed (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function verifyShopPin(pin: string): Promise<boolean> {
+  const res = await fetch('/api/auth/verify-pin', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-shop-pin': pin },
+    body: JSON.stringify({ pin }),
+  });
+  return res.ok;
+}
+
 export async function createJob(): Promise<JobInfo> {
-  const res = await fetch('/api/jobs', { method: 'POST' });
+  const res = await apiFetch('/api/jobs', { method: 'POST' });
   if (!res.ok) {
     throw new Error(`Failed to create job (${res.status})`);
   }
@@ -93,7 +150,7 @@ export async function createJob(): Promise<JobInfo> {
 }
 
 export async function getJob(jobId: string): Promise<JobInfo> {
-  const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`);
+  const res = await apiFetch(`/api/jobs/${encodeURIComponent(jobId)}`);
   if (!res.ok) {
     throw new Error(`Failed to load job (${res.status})`);
   }
@@ -114,7 +171,7 @@ export async function getJob(jobId: string): Promise<JobInfo> {
 }
 
 export async function wipeJob(jobId: string): Promise<void> {
-  const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`, {
+  const res = await apiFetch(`/api/jobs/${encodeURIComponent(jobId)}`, {
     method: 'DELETE',
   });
   if (!res.ok && res.status !== 404) {
@@ -139,7 +196,8 @@ export async function uploadFiles(
   if (options?.slot) qs.set('slot', options.slot);
   const query = qs.toString() ? `?${qs.toString()}` : '';
 
-  const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/upload${query}`, {
+  const fetcher = options?.token ? fetch : apiFetch;
+  const res = await fetcher(`/api/jobs/${encodeURIComponent(jobId)}/upload${query}`, {
     method: 'POST',
     body: form,
   });
@@ -165,7 +223,8 @@ export async function uploadDataUrl(
   options?: { slot?: SlotType; token?: string }
 ): Promise<JobItem[]> {
   const qs = options?.token ? `?token=${encodeURIComponent(options.token)}` : '';
-  const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/upload${qs}`, {
+  const fetcher = options?.token ? fetch : apiFetch;
+  const res = await fetcher(`/api/jobs/${encodeURIComponent(jobId)}/upload${qs}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ dataUrl, filename, slot: options?.slot }),
@@ -192,7 +251,7 @@ export async function processJobItems(
   passportSize?: '35x45mm' | '2x2in',
   signal?: AbortSignal
 ): Promise<ProcessResponse> {
-  const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/process`, {
+  const res = await apiFetch(`/api/jobs/${encodeURIComponent(jobId)}/process`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ itemIds, preset, recipe, passportSize }),
@@ -210,7 +269,7 @@ export async function updateItemSlot(
   itemId: string,
   slot: SlotType | null
 ): Promise<void> {
-  const res = await fetch(
+  const res = await apiFetch(
     `/api/jobs/${encodeURIComponent(jobId)}/items/${encodeURIComponent(itemId)}`,
     {
       method: 'PATCH',
@@ -224,7 +283,7 @@ export async function updateItemSlot(
 }
 
 export async function removeJobItem(jobId: string, itemId: string): Promise<void> {
-  const res = await fetch(
+  const res = await apiFetch(
     `/api/jobs/${encodeURIComponent(jobId)}/items/${encodeURIComponent(itemId)}`,
     { method: 'DELETE' }
   );
@@ -238,7 +297,7 @@ export async function renderSheetBlob(
   payload: RenderSheetPayload,
   signal?: AbortSignal
 ): Promise<Blob> {
-  const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/render-sheet`, {
+  const res = await apiFetch(`/api/jobs/${encodeURIComponent(jobId)}/render-sheet`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -251,6 +310,35 @@ export async function renderSheetBlob(
   return res.blob();
 }
 
+export async function portalExportItem(
+  jobId: string,
+  itemId: string,
+  opts: {
+    targetMaxKb?: number;
+    targetWidthPx?: number;
+    targetHeightPx?: number;
+    isSignature?: boolean;
+  }
+): Promise<PortalExportResult> {
+  const res = await apiFetch(
+    `/api/jobs/${encodeURIComponent(jobId)}/items/${encodeURIComponent(itemId)}/portal-export`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(opts),
+    }
+  );
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(errText || `Portal export failed (${res.status})`);
+  }
+  const blob = await res.blob();
+  const sizeBytes = Number(res.headers.get('X-Final-Size-Bytes') ?? blob.size);
+  const width = Number(res.headers.get('X-Final-Width') ?? 0);
+  const height = Number(res.headers.get('X-Final-Height') ?? 0);
+  return { blob, sizeBytes, width, height };
+}
+
 export function subscribeJobEvents(
   jobId: string,
   onUploadEvent: () => void
@@ -258,7 +346,9 @@ export function subscribeJobEvents(
   if (typeof EventSource === 'undefined') {
     return () => {};
   }
-  const es = new EventSource(`/api/jobs/${encodeURIComponent(jobId)}/events`);
+  const pin = getApiShopPin();
+  const qs = pin ? `?pin=${encodeURIComponent(pin)}` : '';
+  const es = new EventSource(`/api/jobs/${encodeURIComponent(jobId)}/events${qs}`);
   const handler = () => {
     onUploadEvent();
   };
@@ -289,7 +379,7 @@ export async function splitJobItem(
   itemId: string,
   direction: 'auto' | 'horizontal' | 'vertical' = 'auto'
 ): Promise<{ items: JobItem[]; allItems: JobItem[] }> {
-  const res = await fetch(
+  const res = await apiFetch(
     `/api/jobs/${encodeURIComponent(jobId)}/items/${encodeURIComponent(itemId)}/split`,
     {
       method: 'POST',
@@ -312,7 +402,7 @@ export async function splitJobItem(
 }
 
 export async function fetchShopProfiles(): Promise<PrinterProfile[]> {
-  const res = await fetch('/api/shop/profiles');
+  const res = await apiFetch('/api/shop/profiles');
   if (!res.ok) {
     throw new Error(`Failed to fetch printer profiles (${res.status})`);
   }
@@ -323,7 +413,7 @@ export async function fetchShopProfiles(): Promise<PrinterProfile[]> {
 export async function saveShopProfile(
   profile: Omit<PrinterProfile, 'id'> & { id?: string }
 ): Promise<PrinterProfile[]> {
-  const res = await fetch('/api/shop/profiles', {
+  const res = await apiFetch('/api/shop/profiles', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(profile),
@@ -337,7 +427,7 @@ export async function saveShopProfile(
 }
 
 export async function deleteShopProfile(id: string): Promise<PrinterProfile[]> {
-  const res = await fetch(`/api/shop/profiles/${encodeURIComponent(id)}`, {
+  const res = await apiFetch(`/api/shop/profiles/${encodeURIComponent(id)}`, {
     method: 'DELETE',
   });
   if (!res.ok) {
@@ -348,7 +438,7 @@ export async function deleteShopProfile(id: string): Promise<PrinterProfile[]> {
 }
 
 export async function fetchShopStats(): Promise<ShopStats> {
-  const res = await fetch('/api/shop/stats');
+  const res = await apiFetch('/api/shop/stats');
   if (!res.ok) {
     throw new Error(`Failed to fetch shop stats (${res.status})`);
   }
@@ -357,14 +447,58 @@ export async function fetchShopStats(): Promise<ShopStats> {
     date: data.date ? String(data.date) : undefined,
     sheetsPrintedToday: Number(data.sheetsPrintedToday ?? 0),
     jobsCompletedToday: Number(data.jobsCompletedToday ?? 0),
+    revenueToday: typeof data.revenueToday === 'number' ? data.revenueToday : 0,
   };
+}
+
+export async function fetchShopPricing(): Promise<ShopPricing> {
+  const res = await apiFetch('/api/shop/pricing');
+  if (!res.ok) {
+    throw new Error(`Failed to fetch shop pricing (${res.status})`);
+  }
+  const data = await res.json();
+  return data.pricing ?? data;
+}
+
+export async function updateShopPricing(pricing: ShopPricing): Promise<ShopPricing> {
+  const res = await apiFetch('/api/shop/pricing', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(pricing),
+  });
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(errText || `Failed to save pricing (${res.status})`);
+  }
+  const data = await res.json();
+  return data.pricing ?? data;
+}
+
+export async function printSilent(
+  jobId: string,
+  sheetPayload: RenderSheetPayload,
+  printerName?: string
+): Promise<{ printed: boolean; reason?: string }> {
+  const res = await apiFetch('/api/shop/print-silent', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ jobId, sheetPayload, printerName }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    return {
+      printed: false,
+      reason: String(data.reason || data.error || `Silent print unavailable (${res.status})`),
+    };
+  }
+  return { printed: true };
 }
 
 export async function scanWithWia(
   jobId: string,
   slot?: SlotType
 ): Promise<{ available: boolean; reason?: string; items: JobItem[] }> {
-  const res = await fetch('/api/shop/scan', {
+  const res = await apiFetch('/api/shop/scan', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ jobId, slot }),

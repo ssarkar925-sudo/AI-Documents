@@ -1,5 +1,5 @@
 import React from 'react';
-import { AlertCircle, ArrowUpDown, Check, RotateCcw, Sparkles } from 'lucide-react';
+import { AlertCircle, ArrowUpDown, Check, CreditCard, FileDown, Loader2, RotateCcw, Sparkles } from 'lucide-react';
 import {
   AiBgReplace,
   DocOutputMode,
@@ -13,6 +13,22 @@ import {
 } from '../types';
 import { PRESET_CATALOG } from '../presets';
 
+export interface PortalPresetOption {
+  label: string;
+  targetMaxKb: number;
+  targetWidthPx?: number;
+  targetHeightPx?: number;
+  isSignature?: boolean;
+}
+
+const PORTAL_PRESETS: PortalPresetOption[] = [
+  { label: 'Photo 20 KB', targetMaxKb: 20, targetWidthPx: 240, targetHeightPx: 300 },
+  { label: 'Photo 50 KB', targetMaxKb: 50, targetWidthPx: 400, targetHeightPx: 500 },
+  { label: 'Doc 100 KB', targetMaxKb: 100 },
+  { label: 'Doc 200 KB', targetMaxKb: 200 },
+  { label: 'Sign 20 KB', targetMaxKb: 20, targetWidthPx: 300, targetHeightPx: 120, isSignature: true },
+];
+
 interface RightInspectorProps {
   preset: PresetId;
   recipe: PipelineRecipe;
@@ -20,8 +36,11 @@ interface RightInspectorProps {
   hasItem: boolean;
   itemCount: number;
   isLowDpi: boolean;
+  portalExporting: boolean;
   onSelectPreset: (presetId: PresetId) => void;
   onChangePassportSize: (size: PassportSize) => void;
+  onToggleAadhaarCutout: (enabled: boolean) => void;
+  onPortalExport: (opts: PortalPresetOption) => void;
   onUpdateRecipe: (patch: Partial<PipelineRecipe>, triggerProcess?: boolean) => void;
   onResetAdjustments: () => void;
   onApplyManualProcess: () => void;
@@ -54,8 +73,11 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   hasItem,
   itemCount,
   isLowDpi,
+  portalExporting,
   onSelectPreset,
   onChangePassportSize,
+  onToggleAadhaarCutout,
+  onPortalExport,
   onUpdateRecipe,
   onResetAdjustments,
   onApplyManualProcess,
@@ -155,7 +177,59 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 </button>
               </div>
             )}
+
+            {/* 1-Click Passport Background Quick Pills */}
+            <div className="mt-2 pt-2 border-t border-[#E2E8F0]">
+              <span className="block text-[10px] font-semibold text-[#475569] mb-1">
+                Background Color
+              </span>
+              <div className="grid grid-cols-4 gap-1">
+                {(
+                  [
+                    { id: 'white', label: 'White' },
+                    { id: 'passport-blue', label: 'Blue' },
+                    { id: 'light-gray', label: 'Gray' },
+                    { id: 'none', label: 'Original' },
+                  ] as Array<{ id: AiBgReplace; label: string }>
+                ).map((bg) => {
+                  const active = (recipe.aiBgReplace ?? 'none') === bg.id;
+                  return (
+                    <button
+                      key={bg.id}
+                      type="button"
+                      onClick={() => onUpdateRecipe({ aiBgReplace: bg.id }, true)}
+                      className={`py-1 rounded text-[10px] font-semibold border transition-colors ${
+                        active
+                          ? 'bg-[#2563EB] text-white border-[#2563EB]'
+                          : 'bg-[#FFFFFF] text-[#475569] border-[#E2E8F0] hover:bg-[#F1F5F9]'
+                      }`}
+                    >
+                      {bg.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           </div>
+        )}
+
+        {/* Aadhaar Card Only (CR80) Toggle for ID workflows */}
+        {(recipe.mode === 'id' ||
+          preset === 'aadhaar-pan-a4' ||
+          preset === 'id-fb-a4' ||
+          preset === 'id-fb-4x6') && (
+          <label className="mt-2.5 p-2 rounded-md bg-[#EFF6FF] border border-[#BFDBFE] flex items-center justify-between gap-2 cursor-pointer">
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#1D4ED8]">
+              <CreditCard className="w-3.5 h-3.5 shrink-0" />
+              <span>Aadhaar Card Only (CR80)</span>
+            </span>
+            <input
+              type="checkbox"
+              checked={Boolean(recipe.aadhaarCutoutOnly)}
+              onChange={(e) => onToggleAadhaarCutout(e.target.checked)}
+              className="rounded border-[#93C5FD] text-[#2563EB] focus:ring-[#2563EB]"
+            />
+          </label>
         )}
       </section>
 
@@ -540,6 +614,35 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
               </button>
             ))}
           </div>
+        </div>
+      </section>
+
+      {/* Section 4: Portal Ready (KB) Optimizer */}
+      <section className="p-3 space-y-2 bg-[#F8FAFC]">
+        <div className="flex items-center justify-between">
+          <h2 className="text-xs font-bold uppercase tracking-wider text-[#0F172A]">
+            Portal Ready (KB)
+          </h2>
+          {portalExporting && (
+            <Loader2 className="w-3.5 h-3.5 text-[#2563EB] animate-spin" />
+          )}
+        </div>
+        <p className="text-[10px] text-[#475569]">
+          1-click compressed JPEG for govt/exam forms
+        </p>
+        <div className="flex flex-wrap gap-1.5">
+          {PORTAL_PRESETS.map((opt) => (
+            <button
+              key={opt.label}
+              type="button"
+              disabled={!hasItem || portalExporting}
+              onClick={() => onPortalExport(opt)}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[#E2E8F0] bg-[#FFFFFF] hover:bg-[#EFF6FF] hover:border-[#BFDBFE] text-[11px] font-semibold text-[#0F172A] hover:text-[#1D4ED8] transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
+            >
+              <FileDown className="w-3 h-3 text-[#2563EB]" />
+              <span>{opt.label}</span>
+            </button>
+          ))}
         </div>
       </section>
     </aside>

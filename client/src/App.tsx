@@ -2,19 +2,27 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   createJob,
   deleteShopProfile,
+  fetchHealth,
+  fetchShopPricing,
   fetchShopProfiles,
   fetchShopStats,
+  getApiShopPin,
   getJob,
+  portalExportItem,
+  printSilent,
   processJobItems,
   removeJobItem,
   renderSheetBlob,
   saveShopProfile,
   scanWithWia,
+  setApiShopPin,
   splitJobItem,
   subscribeJobEvents,
   updateItemSlot,
+  updateShopPricing,
   uploadDataUrl,
   uploadFiles,
+  verifyShopPin,
   wipeJob,
 } from './api';
 import {
@@ -32,13 +40,15 @@ import {
   PrinterProfile,
   RenderSheetPayload,
   SheetConfig,
+  ShopPricing,
   ShopStats,
   SlotType,
 } from './types';
+import { Lock } from 'lucide-react';
 import { TopHeaderBar } from './components/TopHeaderBar';
 import { LeftInputTray } from './components/LeftInputTray';
 import { CenterLiveCanvas } from './components/CenterLiveCanvas';
-import { RightInspector } from './components/RightInspector';
+import { PortalPresetOption, RightInspector } from './components/RightInspector';
 import { BottomPrintBar } from './components/BottomPrintBar';
 import { QrUploadModal } from './components/QrUploadModal';
 import { ShopDashboardModal } from './components/ShopDashboardModal';
@@ -88,7 +98,25 @@ const CounterWorkspace: React.FC = () => {
   const [shopStats, setShopStats] = useState<ShopStats>({
     sheetsPrintedToday: 0,
     jobsCompletedToday: 0,
+    revenueToday: 0,
   });
+  const [shopPricing, setShopPricing] = useState<ShopPricing>({
+    currency: '₹',
+    docClean: 5,
+    docColor: 10,
+    idCard: 15,
+    aadhaarPan: 20,
+    passport8up: 40,
+    photo4x6: 30,
+    portalExport: 10,
+  });
+  const [pinRequired, setPinRequired] = useState<boolean>(false);
+  const [pinUnlocked, setPinUnlocked] = useState<boolean>(false);
+  const [pinInput, setPinInput] = useState<string>('');
+  const [pinError, setPinError] = useState<string | null>(null);
+  const [pinChecking, setPinChecking] = useState<boolean>(false);
+  const [portalExporting, setPortalExporting] = useState<boolean>(false);
+  const [silentPrint, setSilentPrint] = useState<boolean>(false);
   const [scanning, setScanning] = useState<boolean>(false);
   const [aiStatusText, setAiStatusText] = useState<string>('Cloud AI Ready');
   const [toast, setToast] = useState<string | null>(null);
@@ -156,22 +184,87 @@ const CounterWorkspace: React.FC = () => {
 
   const refreshShopData = useCallback(async () => {
     try {
-      const [profiles, stats] = await Promise.all([
+      const [profiles, stats, pricing] = await Promise.all([
         fetchShopProfiles(),
         fetchShopStats(),
+        fetchShopPricing().catch(() => null),
       ]);
       setPrinterProfiles(profiles);
       setActiveProfileId((curr) => curr ?? profiles[0]?.id ?? null);
       setShopStats(stats);
+      if (pricing) {
+        setShopPricing(pricing);
+      }
     } catch {
       // Non-blocking if shop endpoints are temporarily unavailable
     }
   }, []);
 
   useEffect(() => {
-    initNewJob();
-    refreshShopData();
+    let cancelled = false;
+    (async () => {
+      try {
+        const health = await fetchHealth();
+        if (cancelled) return;
+        if (health.pinRequired) {
+          setPinRequired(true);
+          const storedPin = getApiShopPin();
+          if (storedPin) {
+            const ok = await verifyShopPin(storedPin).catch(() => false);
+            if (cancelled) return;
+            if (ok) {
+              setPinUnlocked(true);
+              initNewJob();
+              refreshShopData();
+              return;
+            }
+            setApiShopPin('');
+          }
+          setPinUnlocked(false);
+          return;
+        }
+      } catch {
+        // Fallback to direct startup if health check fails
+      }
+      if (!cancelled) {
+        setPinUnlocked(true);
+        initNewJob();
+        refreshShopData();
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, [initNewJob, refreshShopData]);
+
+  const handleUnlockPin = useCallback(
+    async (e: React.FormEvent) => {
+      e.preventDefault();
+      if (!pinInput.trim()) {
+        setPinError('Enter counter PIN.');
+        return;
+      }
+      setPinChecking(true);
+      setPinError(null);
+      try {
+        const ok = await verifyShopPin(pinInput.trim());
+        if (!ok) {
+          setPinError('Invalid counter PIN. Try again.');
+          return;
+        }
+        setApiShopPin(pinInput.trim());
+        setPinUnlocked(true);
+        setPinInput('');
+        initNewJob();
+        refreshShopData();
+      } catch {
+        setPinError('Unable to verify PIN right now.');
+      } finally {
+        setPinChecking(false);
+      }
+    },
+    [initNewJob, pinInput, refreshShopData]
+  );
 
   // 1-second TTL countdown
   useEffect(() => {
@@ -1240,6 +1333,73 @@ const CounterWorkspace: React.FC = () => {
     []
   );
 
+  const handleSavePricing = useCallback(
+    async (pricing: ShopPricing) => {
+      const updated = await updateShopPricing(pricing);
+      setShopPricing(updated);
+      showToast('Shop pricing updated.');
+    },
+    [showToast]
+  );
+
+  const handleToggleAadhaarCutout = useCallback(
+    (enabled: boolean) => {
+      if (!activeItem) return;
+      const nextRecipe: PipelineRecipe = {
+        ...activeItem.recipe,
+        aadhaarCutoutOnly: enabled,
+        quad: undefined,
+        crop: undefined,
+        autoQuad: true,
+      };
+      setJob((prev) =>
+        prev
+          ? {
+              ...prev,
+              items: prev.items.map((it) =>
+                it.itemId === activeItem.itemId ? { ...it, recipe: nextRecipe } : it
+              ),
+            }
+          : prev
+      );
+      runProcess([activeItem.itemId], preset, nextRecipe);
+    },
+    [activeItem, preset, runProcess]
+  );
+
+  const handlePortalExport = useCallback(
+    async (opts: PortalPresetOption) => {
+      const currentJob = jobRef.current;
+      if (!currentJob || !activeItem) return;
+      setPortalExporting(true);
+      try {
+        const res = await portalExportItem(currentJob.jobId, activeItem.itemId, {
+          targetMaxKb: opts.targetMaxKb,
+          targetWidthPx: opts.targetWidthPx,
+          targetHeightPx: opts.targetHeightPx,
+          isSignature: opts.isSignature,
+        });
+        const url = URL.createObjectURL(res.blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `portal-${opts.targetMaxKb}kb-${activeItem.itemId.slice(0, 6)}.jpg`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 5000);
+        refreshShopData();
+        showToast(
+          `Portal ready: ${(res.sizeBytes / 1024).toFixed(1)} KB (${res.width}×${res.height} px)`
+        );
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Portal export failed');
+      } finally {
+        setPortalExporting(false);
+      }
+    },
+    [activeItem, refreshShopData, showToast]
+  );
+
   const handleRemoveItem = useCallback((itemId: string) => {
     const currentJob = jobRef.current;
     setJob((prev) => {
@@ -1253,13 +1413,37 @@ const CounterWorkspace: React.FC = () => {
     }
   }, []);
 
-  // Print Now (300 DPI PDF into hidden iframe -> trigger print)
+  // Print Now (Optional Silent Print Bridge -> fallback to 300 DPI PDF into hidden iframe)
   const handlePrintNow = useCallback(async () => {
     const currentJob = jobRef.current;
     if (!currentJob || currentJob.items.length === 0) return;
     setPrinting(true);
     try {
-      const pdfBlob = await renderSheetBlob(currentJob.jobId, buildSheetPayload('pdf'));
+      const payload = buildSheetPayload('pdf');
+      if (silentPrint) {
+        const activeProfile =
+          printerProfiles.find((p) => p.id === activeProfileId) ?? null;
+        const silentRes = await printSilent(
+          currentJob.jobId,
+          payload,
+          activeProfile?.name
+        );
+        if (silentRes.printed) {
+          setPrinting(false);
+          refreshShopData();
+          showToast(
+            `Sent to ${activeProfile?.name ?? 'printer'} via Silent Print Bridge.`
+          );
+          return;
+        }
+        showToast(
+          silentRes.reason
+            ? `${silentRes.reason} — opening print dialog.`
+            : 'Silent bridge unavailable — opening print dialog.'
+        );
+      }
+
+      const pdfBlob = await renderSheetBlob(currentJob.jobId, payload);
       if (printBlobUrlRef.current) {
         URL.revokeObjectURL(printBlobUrlRef.current);
       }
@@ -1298,7 +1482,7 @@ const CounterWorkspace: React.FC = () => {
       setPrinting(false);
       showToast(err instanceof Error ? err.message : 'Print generation failed');
     }
-  }, [buildSheetPayload, showToast]);
+  }, [activeProfileId, buildSheetPayload, printerProfiles, refreshShopData, showToast, silentPrint]);
 
   // Export PDF, Batch PDF, or JPG
   const handleExport = useCallback(
@@ -1570,8 +1754,11 @@ const CounterWorkspace: React.FC = () => {
           hasItem={Boolean(activeItem)}
           itemCount={job?.items.length ?? 0}
           isLowDpi={activeIsLowDpi}
+          portalExporting={portalExporting}
           onSelectPreset={handleSelectPreset}
           onChangePassportSize={handleChangePassportSize}
+          onToggleAadhaarCutout={handleToggleAadhaarCutout}
+          onPortalExport={handlePortalExport}
           onUpdateRecipe={handleUpdateRecipe}
           onResetAdjustments={handleResetAdjustments}
           onApplyManualProcess={handleApplyManualProcess}
@@ -1588,8 +1775,10 @@ const CounterWorkspace: React.FC = () => {
         itemCount={job?.items.length ?? 0}
         profiles={printerProfiles}
         activeProfileId={activeProfileId}
+        silentPrint={silentPrint}
         printing={printing}
         exporting={exporting}
+        onToggleSilentPrint={setSilentPrint}
         onSelectProfile={handleSelectProfile}
         onExportJpg={() => handleExport('jpeg')}
         onExportPdf={() => handleExport('pdf')}
@@ -1606,14 +1795,67 @@ const CounterWorkspace: React.FC = () => {
       {shopModalOpen && (
         <ShopDashboardModal
           stats={shopStats}
+          pricing={shopPricing}
           profiles={printerProfiles}
           activeProfileId={activeProfileId}
           onSelectProfile={handleSelectProfile}
           onSaveProfile={handleSaveProfile}
           onDeleteProfile={handleDeleteProfile}
+          onSavePricing={handleSavePricing}
           onRefreshStats={refreshShopData}
           onClose={() => setShopModalOpen(false)}
         />
+      )}
+
+      {/* Optional SHOP_PIN Counter Unlock Gate */}
+      {pinRequired && !pinUnlocked && (
+        <div
+          className="fixed inset-0 z-50 bg-[#F1F5F9]/95 backdrop-blur-sm flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="pin-gate-title"
+        >
+          <form
+            onSubmit={handleUnlockPin}
+            className="bg-[#FFFFFF] border border-[#E2E8F0] rounded-xl shadow-xl max-w-sm w-full p-5 space-y-4"
+          >
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-lg bg-[#EFF6FF] text-[#2563EB] flex items-center justify-center border border-[#BFDBFE]">
+                <Lock className="w-4 h-4" />
+              </div>
+              <div>
+                <h3 id="pin-gate-title" className="text-sm font-bold text-[#0F172A]">
+                  DocPrint Counter Locked
+                </h3>
+                <p className="text-xs text-[#475569]">
+                  Enter shop operator PIN to start a customer job
+                </p>
+              </div>
+            </div>
+
+            <div>
+              <input
+                type="password"
+                autoFocus
+                value={pinInput}
+                onChange={(e) => setPinInput(e.target.value)}
+                placeholder="Enter Counter PIN"
+                className="w-full rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-sm font-mono text-[#0F172A] focus:outline-none focus:border-[#2563EB]"
+              />
+              {pinError && (
+                <p className="text-xs font-medium text-[#DC2626] mt-1.5">{pinError}</p>
+              )}
+            </div>
+
+            <button
+              type="submit"
+              disabled={pinChecking}
+              className="w-full py-2 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-bold shadow-sm disabled:opacity-50"
+            >
+              {pinChecking ? 'Verifying...' : 'Unlock Counter'}
+            </button>
+          </form>
+        </div>
       )}
 
       {/* Subtle Light-Only Toast */}

@@ -68,6 +68,7 @@ export interface PipelineRecipe {
   autoOrient?: boolean;
   watermark?: WatermarkMode;
   redactions?: CropRect[];
+  aadhaarCutoutOnly?: boolean;
 }
 
 export interface SheetConfig {
@@ -165,4 +166,29 @@ export interface ShopStats {
   date?: string;
   sheetsPrintedToday: number;
   jobsCompletedToday: number;
+  revenueToday?: number;
+}
+
+export interface ShopPricing {
+  currency: string;
+  docClean: number;
+  docColor: number;
+  idCard: number;
+  aadhaarPan: number;
+  passport8up: number;
+  photo4x6: number;
+  portalExport: number;
+}
+
+export interface HealthStatus {
+  ok: boolean;
+  pinRequired?: boolean;
+  aiProvider?: string;
+}
+
+export interface PortalExportResult {
+  blob: Blob;
+  sizeBytes: number;
+  width: number;
+  height: number;
 }

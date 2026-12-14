@@ -2,9 +2,20 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { SERVER_ROOT } from './jobManager.js';
-import type { PrinterProfile, ShopStats } from './types.js';
+import type { PresetId, PrinterProfile, ShopPricing, ShopStats } from './types.js';
 
 export const DEFAULT_SHOP_CONFIG_PATH = path.join(SERVER_ROOT, 'shop-config.json');
+
+export const DEFAULT_SHOP_PRICING: ShopPricing = {
+  currency: '₹',
+  docClean: 5,
+  docColor: 10,
+  idCard: 15,
+  aadhaarPan: 20,
+  passport8up: 40,
+  photo4x6: 30,
+  portalExport: 10,
+};
 
 export const DEFAULT_PRINTER_PROFILES: PrinterProfile[] = [
   {
@@ -41,6 +52,7 @@ export const DEFAULT_PRINTER_PROFILES: PrinterProfile[] = [
 
 interface PersistedShopConfig {
   profiles: PrinterProfile[];
+  pricing: ShopPricing;
   stats: ShopStats;
 }
 
@@ -49,16 +61,18 @@ function getTodayIso(): string {
 }
 
 /**
- * Lightweight shop counter store persisting printer profiles & daily counts
+ * Lightweight shop counter store persisting printer profiles, pricing & daily counts
  * in `server/shop-config.json` (zero customer PII or images stored).
  */
 export class ShopStore {
   public readonly configPath: string;
   private profiles: PrinterProfile[] = DEFAULT_PRINTER_PROFILES.map((p) => ({ ...p }));
+  private pricing: ShopPricing = { ...DEFAULT_SHOP_PRICING };
   private stats: ShopStats = {
     date: getTodayIso(),
     sheetsPrintedToday: 0,
     jobsCompletedToday: 0,
+    revenueToday: 0,
   };
   private completedJobIdsToday = new Set<string>();
   private loaded = false;
@@ -78,11 +92,15 @@ export class ShopStore {
       if (Array.isArray(parsed.profiles) && parsed.profiles.length > 0) {
         this.profiles = parsed.profiles;
       }
+      if (parsed.pricing && typeof parsed.pricing === 'object') {
+        this.pricing = { ...DEFAULT_SHOP_PRICING, ...parsed.pricing };
+      }
       if (parsed.stats && typeof parsed.stats.date === 'string') {
         this.stats = {
           date: parsed.stats.date,
           sheetsPrintedToday: Number(parsed.stats.sheetsPrintedToday) || 0,
           jobsCompletedToday: Number(parsed.stats.jobsCompletedToday) || 0,
+          revenueToday: Number(parsed.stats.revenueToday) || 0,
         };
       }
     } catch {
@@ -99,6 +117,7 @@ export class ShopStore {
         date: today,
         sheetsPrintedToday: 0,
         jobsCompletedToday: 0,
+        revenueToday: 0,
       };
       this.completedJobIdsToday.clear();
       return true;
@@ -109,6 +128,7 @@ export class ShopStore {
   private async save(): Promise<void> {
     const payload: PersistedShopConfig = {
       profiles: this.profiles,
+      pricing: this.pricing,
       stats: this.stats,
     };
     await fs.mkdir(path.dirname(this.configPath), { recursive: true });
@@ -166,14 +186,65 @@ export class ShopStore {
     return true;
   }
 
+  async getPricing(): Promise<ShopPricing> {
+    await this.ensureLoaded();
+    return { ...this.pricing };
+  }
+
+  async updatePricing(input: Partial<ShopPricing>): Promise<ShopPricing> {
+    await this.ensureLoaded();
+    this.pricing = { ...this.pricing, ...input };
+    await this.save();
+    return { ...this.pricing };
+  }
+
+  private getUnitPriceForPreset(preset?: PresetId): number {
+    switch (preset) {
+      case 'doc-clean-a4':
+        return this.pricing.docClean;
+      case 'doc-color-a4':
+        return this.pricing.docColor;
+      case 'id-fb-a4':
+      case 'id-fb-4x6':
+        return this.pricing.idCard;
+      case 'aadhaar-pan-a4':
+        return this.pricing.aadhaarPan;
+      case 'passport-8up-4x6':
+      case 'passport-bg-4x6':
+        return this.pricing.passport8up;
+      case 'photo-4x6':
+        return this.pricing.photo4x6;
+      case 'custom':
+      default:
+        return this.pricing.docColor;
+    }
+  }
+
   async getStats(): Promise<ShopStats> {
     await this.ensureLoaded();
     return { ...this.stats };
   }
 
-  async recordSheetPrinted(jobId: string, pageCount = 1): Promise<ShopStats> {
+  async recordSheetPrinted(
+    jobId: string,
+    pageCount = 1,
+    preset?: PresetId,
+  ): Promise<ShopStats> {
     await this.ensureLoaded();
-    this.stats.sheetsPrintedToday += Math.max(1, pageCount);
+    const pages = Math.max(1, pageCount);
+    this.stats.sheetsPrintedToday += pages;
+    this.stats.revenueToday += this.getUnitPriceForPreset(preset) * pages;
+    if (!this.completedJobIdsToday.has(jobId)) {
+      this.completedJobIdsToday.add(jobId);
+      this.stats.jobsCompletedToday += 1;
+    }
+    await this.save();
+    return { ...this.stats };
+  }
+
+  async recordPortalExport(jobId: string): Promise<ShopStats> {
+    await this.ensureLoaded();
+    this.stats.revenueToday += this.pricing.portalExport;
     if (!this.completedJobIdsToday.has(jobId)) {
       this.completedJobIdsToday.add(jobId);
       this.stats.jobsCompletedToday += 1;

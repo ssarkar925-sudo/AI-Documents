@@ -807,7 +807,7 @@ async function prepareCellRaster(cell: PlacedCell): Promise<Buffer> {
   return resized;
 }
 
-function buildCutMarksSvg(plan: SheetLayoutPlan): string {
+export function buildCutMarksSvg(plan: SheetLayoutPlan): string {
   const tickPx = mmToPx(3);
   const offsetPx = mmToPx(0.8);
   const lines: string[] = [];
@@ -863,11 +863,18 @@ function buildCutMarksSvg(plan: SheetLayoutPlan): string {
     (plan.preset === 'doc-clean-a4' || plan.preset === 'doc-color-a4') &&
     plan.cells.length === 2
   ) {
-    const midY = Math.round(plan.sheetHeightPx / 2);
     const mPx = mmToPx(plan.marginMm);
-    lines.push(
-      `<line x1="${mPx}" y1="${midY}" x2="${plan.sheetWidthPx - mPx}" y2="${midY}" stroke="#94a3b8" stroke-width="2" stroke-dasharray="14,10" />`,
-    );
+    if (plan.orientation === 'landscape') {
+      const midX = Math.round(plan.sheetWidthPx / 2 + mmToPx(plan.offsetXmm));
+      lines.push(
+        `<line x1="${midX}" y1="${mPx}" x2="${midX}" y2="${plan.sheetHeightPx - mPx}" stroke="#94a3b8" stroke-width="2" stroke-dasharray="14,10" />`,
+      );
+    } else {
+      const midY = Math.round(plan.sheetHeightPx / 2 + mmToPx(plan.offsetYmm));
+      lines.push(
+        `<line x1="${mPx}" y1="${midY}" x2="${plan.sheetWidthPx - mPx}" y2="${midY}" stroke="#94a3b8" stroke-width="2" stroke-dasharray="14,10" />`,
+      );
+    }
   }
 
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${plan.sheetWidthPx}" height="${plan.sheetHeightPx}">${lines.join(

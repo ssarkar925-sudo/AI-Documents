@@ -9,6 +9,7 @@ import {
   type JobRecord,
   type NormalizedPoint,
   type PipelineRecipe,
+  type PortalExportRequestInput,
   type PresetId,
   type ProcessedItemResult,
 } from './types.js';
@@ -56,6 +57,7 @@ export function getDefaultRecipeForPreset(
     aiBgReplace: 'none',
     autoQuad: false,
     autoOrient: true,
+    aadhaarCutoutOnly: false,
     watermark: 'none',
     redactions: [],
   };
@@ -356,6 +358,7 @@ async function callOpenAiCompatibleVision(params: {
 async function tryExternalCloudAiAnalysis(
   proxyBuffer: Buffer,
   mode: PipelineRecipe['mode'],
+  aadhaarCutoutOnly = false,
 ): Promise<ExternalAiAnalysisResult | null> {
   const configured = getConfiguredAiProviders().filter((p) => p !== 'cloud-cv-worker');
   if (configured.length === 0) {
@@ -376,7 +379,9 @@ async function tryExternalCloudAiAnalysis(
   const prompt =
     mode === 'photo'
       ? 'Analyze this photo for 35:45 passport printing. If it is a small photo sitting on a blank scanner bed, return "crop" bounding ONLY the photo. Otherwise, if it is a portrait/selfie, frame a tight 35:45 head-and-shoulders "crop" including ~8-10% clean background headroom ABOVE the top of the hair so the head is not clipped at the top edge, and exclude any bottom date/timestamp (keep crop bottom y+h <= 0.93 if timestamp exists), plus "faceBox" around the face. Use [0..1] normalized coordinates (top-left origin). Respond strictly in JSON: {"crop":{"x":0,"y":0,"w":1,"h":1},"faceBox":{"x":0.3,"y":0.2,"w":0.4,"h":0.4},"topEdge":"top","detectedType":"photo","notes":["short note"]}.'
-      : 'Detect the 4 corners [TL,TR,BR,BL] in [0..1] normalized coords tightly INSIDE the card/page edges, excluding any surrounding red leather, desk, or underlying sheets (e.g., laminated ID card on paper, or book page). Also answer "topEdge": which edge of the raw photo currently holds the TOP of the card/text ("top"|"left"|"bottom"|"right")? And "detectedType" ("id"|"doc"). Respond strictly in JSON: {"quad":[{"x":0,"y":0},{"x":1,"y":0},{"x":1,"y":1},{"x":0,"y":1}],"topEdge":"top","detectedType":"id","notes":["short note"]}.';
+      : aadhaarCutoutOnly
+        ? 'Detect the 4 corners [TL,TR,BR,BL] in [0..1] normalized coords for ONLY the bottom pocket-sized Aadhaar ID card cutout below the dashed scissor line (excluding the upper address/enrollment letter). Also answer "topEdge" ("top"|"left"|"bottom"|"right") and "detectedType":"id". Respond strictly in JSON: {"quad":[{"x":0.03,"y":0.62},{"x":0.97,"y":0.62},{"x":0.97,"y":0.98},{"x":0.03,"y":0.98}],"topEdge":"top","detectedType":"id","notes":["Aadhaar bottom pocket cutout"]}.'
+        : 'Detect the 4 corners [TL,TR,BR,BL] in [0..1] normalized coords tightly INSIDE the card/page edges, excluding any surrounding red leather, desk, or underlying sheets (e.g., laminated ID card on paper, or book page). Also answer "topEdge": which edge of the raw photo currently holds the TOP of the card/text ("top"|"left"|"bottom"|"right")? And "detectedType" ("id"|"doc"). Respond strictly in JSON: {"quad":[{"x":0,"y":0},{"x":1,"y":0},{"x":1,"y":1},{"x":0,"y":1}],"topEdge":"top","detectedType":"id","notes":["short note"]}.';
 
   const customEndpoint = process.env.CLOUD_AI_ENDPOINT?.trim();
   if (customEndpoint) {
@@ -1819,7 +1824,11 @@ export async function processJobItem(
 
   if (shouldCallVision) {
     const proxyBuf = await fs.readFile(item.proxyPath);
-    const external = await tryExternalCloudAiAnalysis(proxyBuf, effectiveVisionMode);
+    const external = await tryExternalCloudAiAnalysis(
+      proxyBuf,
+      effectiveVisionMode,
+      Boolean(recipe.aadhaarCutoutOnly && recipe.mode === 'id'),
+    );
     if (external) {
       provider = external.provider;
       notes.push(...external.notes);
@@ -1862,6 +1871,23 @@ export async function processJobItem(
       notes.push('Auto-detected 4-corner document boundary & perspective deskewed');
     } else {
       notes.push('Full-frame document alignment preserved');
+    }
+  }
+
+  // Aadhaar pocket cutout fallback: if tall slip (h > w * 1.35) and no tight bottom cutout detected yet,
+  // extract the bottom 37% pocket card region (y: 0.62, h: 0.36) so Aadhaar & PAN match CR80 proportions.
+  if (recipe.aadhaarCutoutOnly && recipe.mode === 'id' && !recipe.quad && !recipe.crop) {
+    const origMeta = await sharp(buffer).metadata();
+    const ow = origMeta.width ?? item.width;
+    const oh = origMeta.height ?? item.height;
+    const quadSpanH = detectedQuad
+      ? Math.max(detectedQuad[2].y, detectedQuad[3].y) -
+        Math.min(detectedQuad[0].y, detectedQuad[1].y)
+      : 1;
+    if (oh > ow * 1.35 && (!detectedQuad || isFullFrameQuad(detectedQuad) || quadSpanH > 0.52)) {
+      detectedQuad = undefined;
+      autoCrop = { x: 0.03, y: 0.62, w: 0.94, h: 0.36 };
+      notes.push('Cropped bottom pocket Aadhaar card cutout (37% lower band)');
     }
   }
 
@@ -2137,5 +2163,137 @@ export async function processJobItems(
     processed,
     aiProvider: overallProvider,
     durationMs: Date.now() - start,
+  };
+}
+
+/**
+ * Portal Ready Optimizer: compresses/resizes an item to a strict JPEG KB budget
+ * (e.g. <= 20 KB, 50 KB, 100 KB, 200 KB) with optional signature cleanup (pure white bg + dark ink).
+ */
+export async function exportPortalOptimizedJpeg(
+  item: JobItem,
+  opts: PortalExportRequestInput,
+): Promise<{
+  buffer: Buffer;
+  sizeBytes: number;
+  quality: number;
+  width: number;
+  height: number;
+}> {
+  const targetMaxBytes = Math.max(5, opts.targetMaxKb ?? 50) * 1024;
+  const srcPath = item.processedPath ?? item.originalPath;
+  let working: Buffer = await fs.readFile(srcPath);
+  working = await sharp(working)
+    .rotate()
+    .toColorspace('srgb')
+    .flatten({ background: '#ffffff' })
+    .png()
+    .toBuffer();
+
+  if (opts.isSignature) {
+    working = await applyDocumentEnhancement(working, 80, 'grayscale', false);
+    const { data, info } = await sharp(working)
+      .removeAlpha()
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+    for (let i = 0; i < info.width * info.height; i++) {
+      const idx = i * 3;
+      const lum = data[idx];
+      const outVal = lum > 188 ? 255 : clamp(Math.round((lum - 35) * 0.78), 0, 210);
+      data[idx] = outVal;
+      data[idx + 1] = outVal;
+      data[idx + 2] = outVal;
+    }
+    working = await sharp(data, {
+      raw: { width: info.width, height: info.height, channels: 3 },
+    })
+      .png()
+      .toBuffer();
+  }
+
+  if (opts.targetWidthPx || opts.targetHeightPx) {
+    working = await sharp(working)
+      .resize({
+        width: opts.targetWidthPx,
+        height: opts.targetHeightPx,
+        fit: 'inside',
+        background: '#ffffff',
+      })
+      .flatten({ background: '#ffffff' })
+      .png()
+      .toBuffer();
+  }
+
+  const baseMeta = await sharp(working).metadata();
+  let curW = baseMeta.width ?? item.width;
+  let curH = baseMeta.height ?? item.height;
+
+  const qualitySteps = [92, 82, 72, 62, 52, 42, 34, 25];
+  let bestBuf: Buffer | null = null;
+  let bestQuality = 92;
+  let bestW = curW;
+  let bestH = curH;
+
+  // Phase 1: Search JPEG quality at current resolution
+  for (const q of qualitySteps) {
+    const candidate = await sharp(working)
+      .flatten({ background: '#ffffff' })
+      .jpeg({ quality: q, mozjpeg: false })
+      .toBuffer();
+    bestBuf = candidate;
+    bestQuality = q;
+    bestW = curW;
+    bestH = curH;
+    if (candidate.length <= targetMaxBytes) {
+      return {
+        buffer: candidate,
+        sizeBytes: candidate.length,
+        quality: q,
+        width: curW,
+        height: curH,
+      };
+    }
+  }
+
+  // Phase 2: Iteratively scale dimensions by 0.85x if still above KB budget
+  for (let step = 0; step < 10; step++) {
+    const nextW = Math.max(32, Math.round(curW * 0.85));
+    const nextH = Math.max(32, Math.round(curH * 0.85));
+    if (nextW === curW && nextH === curH) break;
+    curW = nextW;
+    curH = nextH;
+
+    const scaled = await sharp(working)
+      .resize(curW, curH, { fit: 'inside' })
+      .flatten({ background: '#ffffff' })
+      .png()
+      .toBuffer();
+
+    for (const q of [65, 45, 30, 25]) {
+      const candidate = await sharp(scaled)
+        .jpeg({ quality: q })
+        .toBuffer();
+      bestBuf = candidate;
+      bestQuality = q;
+      bestW = curW;
+      bestH = curH;
+      if (candidate.length <= targetMaxBytes) {
+        return {
+          buffer: candidate,
+          sizeBytes: candidate.length,
+          quality: q,
+          width: curW,
+          height: curH,
+        };
+      }
+    }
+  }
+
+  return {
+    buffer: bestBuf!,
+    sizeBytes: bestBuf!.length,
+    quality: bestQuality,
+    width: bestW,
+    height: bestH,
   };
 }

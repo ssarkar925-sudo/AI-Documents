@@ -121,6 +121,7 @@ export function createDefaultRecipe(mode: BaseMode = 'doc'): PipelineRecipe {
     autoOrient: true,
     watermark: 'none',
     redactions: [],
+    aadhaarCutoutOnly: false,
   };
 }
 

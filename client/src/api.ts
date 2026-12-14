@@ -16,6 +16,25 @@ import { createDefaultRecipe } from './presets';
 
 const PIN_STORAGE_KEY = 'docprint_shop_pin';
 
+const API_BASE = (
+  (import.meta as { env?: Record<string, string | undefined> }).env?.VITE_API_BASE_URL || ''
+)
+  .trim()
+  .replace(/\/+$/, '');
+
+export function apiUrl(path: string): string {
+  if (/^https?:\/\//i.test(path)) return path;
+  const normalized = path.startsWith('/') ? path : `/${path}`;
+  return API_BASE ? `${API_BASE}${normalized}` : normalized;
+}
+
+function apiMediaUrl(path: string): string {
+  const resolved = apiUrl(path);
+  const pin = API_BASE ? getApiShopPin() : '';
+  if (!pin || /[?&]pin=/.test(resolved)) return resolved;
+  return `${resolved}${resolved.includes('?') ? '&' : '?'}pin=${encodeURIComponent(pin)}`;
+}
+
 export function getApiShopPin(): string {
   try {
     return typeof sessionStorage !== 'undefined'
@@ -40,15 +59,16 @@ export function setApiShopPin(pin: string): void {
 }
 
 function apiFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
+  const target = typeof input === 'string' ? apiUrl(input) : input;
   const pin = getApiShopPin();
   if (!pin) {
-    return fetch(input, init);
+    return fetch(target, init);
   }
   const headers = new Headers(init.headers ?? {});
   if (!headers.has('x-shop-pin')) {
     headers.set('x-shop-pin', pin);
   }
-  return fetch(input, { ...init, headers });
+  return fetch(target, { ...init, headers });
 }
 
 export function normalizeItem(jobId: string, raw: Record<string, unknown>): JobItem {
@@ -57,10 +77,14 @@ export function normalizeItem(jobId: string, raw: Record<string, unknown>): JobI
   const width = Number(raw.width ?? 0);
   const height = Number(raw.height ?? 0);
   const slot = raw.slot === 'front' || raw.slot === 'back' ? raw.slot : undefined;
-  const proxyUrl = String(
-    raw.proxyUrl ?? `/api/jobs/${encodeURIComponent(jobId)}/items/${encodeURIComponent(itemId)}/proxy`
+  const proxyUrl = apiMediaUrl(
+    String(
+      raw.proxyUrl ?? `/api/jobs/${encodeURIComponent(jobId)}/items/${encodeURIComponent(itemId)}/proxy`
+    )
   );
-  const processedProxyUrl = raw.processedProxyUrl ? String(raw.processedProxyUrl) : undefined;
+  const processedProxyUrl = raw.processedProxyUrl
+    ? apiMediaUrl(String(raw.processedProxyUrl))
+    : undefined;
   const rawNotes = raw.aiNotes;
   const aiNotes = Array.isArray(rawNotes)
     ? rawNotes.map(String)
@@ -110,7 +134,7 @@ export function normalizeItem(jobId: string, raw: Record<string, unknown>): JobI
 }
 
 export async function fetchHealth(): Promise<HealthStatus> {
-  const res = await fetch('/api/health');
+  const res = await fetch(apiUrl('/api/health'));
   if (!res.ok) {
     throw new Error(`Health check failed (${res.status})`);
   }
@@ -118,7 +142,7 @@ export async function fetchHealth(): Promise<HealthStatus> {
 }
 
 export async function verifyShopPin(pin: string): Promise<boolean> {
-  const res = await fetch('/api/auth/verify-pin', {
+  const res = await fetch(apiUrl('/api/auth/verify-pin'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-shop-pin': pin },
     body: JSON.stringify({ pin }),
@@ -348,7 +372,7 @@ export function subscribeJobEvents(
   }
   const pin = getApiShopPin();
   const qs = pin ? `?pin=${encodeURIComponent(pin)}` : '';
-  const es = new EventSource(`/api/jobs/${encodeURIComponent(jobId)}/events${qs}`);
+  const es = new EventSource(apiUrl(`/api/jobs/${encodeURIComponent(jobId)}/events${qs}`));
   const handler = () => {
     onUploadEvent();
   };
@@ -483,7 +507,7 @@ export function getReceiptPdfUrl(
     preset: opts.preset,
     copies: String(opts.copies ?? 1),
   });
-  return `/api/jobs/${encodeURIComponent(jobId)}/receipt.pdf?${qs.toString()}`;
+  return apiMediaUrl(`/api/jobs/${encodeURIComponent(jobId)}/receipt.pdf?${qs.toString()}`);
 }
 
 export async function fetchReceiptBlob(

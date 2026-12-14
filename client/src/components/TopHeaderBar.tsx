@@ -12,6 +12,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { BaseMode } from '../types';
+import { apiUrl } from '../api';
 
 interface TopHeaderBarProps {
   jobId: string;
@@ -198,7 +199,7 @@ export const TopHeaderBar: React.FC<TopHeaderBarProps> = ({
         </button>
 
         <a
-          href="/api/calibration-sheet.pdf?paper=A4"
+          href={apiUrl('/api/calibration-sheet.pdf?paper=A4')}
           target="_blank"
           rel="noopener noreferrer"
           className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md bg-[#FFFFFF] hover:bg-[#F8FAFC] text-[#475569] border border-[#E2E8F0] transition-colors"

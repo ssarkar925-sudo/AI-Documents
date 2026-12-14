@@ -5,4 +5,5 @@ dist/
 !.env.example
 server/tmp-jobs/
 server/shop-config.json
+.vercel
 *.log

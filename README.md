@@ -54,3 +54,11 @@ docker run -p 3001:3001 -e PUBLIC_BASE_URL=https://your-domain.example docprint-
 ```
 
 Or deploy directly via the included `render.yaml` Blueprint.
+
+## Deploying Frontend on Vercel + Backend on Render/Railway
+
+Because image/PDF imposition uses sharp + native ONNX runtime (`>250 MB`), 40 MB uploads, and ephemeral disk jobs (`server/tmp-jobs/`), deploy the React SPA on **Vercel** (set Root Directory to `client`, using `client/vercel.json`) and point it at your Docker backend:
+
+1. Deploy the Docker backend via `render.yaml` (Render) or `Dockerfile` (Railway / Fly.io).
+2. In your Vercel project Environment Variables, set `VITE_API_BASE_URL` to your deployed backend origin (e.g. `https://docprint-studio.onrender.com`, no trailing slash).
+3. Set `PUBLIC_BASE_URL` on the backend to your Vercel frontend URL (or leave unset so `POST /api/jobs` uses the browser `Origin` header) so mobile QR codes open the Vercel upload route directly.

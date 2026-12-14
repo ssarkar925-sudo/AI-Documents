@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import fsPromises from 'node:fs/promises';
@@ -27,7 +28,7 @@ import {
   PrinterProfileSchema,
   ProcessRequestSchema,
   RenderSheetRequestSchema,
-  ShopPricingSchema,
+  ShopPricingPatchSchema,
 } from './types.js';
 
 const execFileAsync = promisify(execFile);
@@ -130,20 +131,38 @@ async function acquireWindowsWiaScan(): Promise<
 
 function getLanIpv4Address(): string | null {
   const nets = os.networkInterfaces();
-  const candidates: string[] = [];
-  for (const addrs of Object.values(nets)) {
+  const candidates: Array<{ ip: string; score: number }> = [];
+  for (const [ifaceName, addrs] of Object.entries(nets)) {
     if (!addrs) continue;
+    const isVirtual =
+      /vethernet|wsl|virtualbox|vbox|vmware|docker|hyper-v|tailscale|zerotier|hamachi|loopback|tun|tap/i.test(
+        ifaceName,
+      );
     for (const addr of addrs) {
       if (addr.family !== 'IPv4' || addr.internal) continue;
       // Skip link-local APIPA addresses
       if (addr.address.startsWith('169.254.')) continue;
-      candidates.push(addr.address);
+      let score = isVirtual ? -100 : 0;
+      if (addr.address.startsWith('192.168.')) score += 30;
+      else if (addr.address.startsWith('10.')) score += 20;
+      else if (/^172\.(1[6-9]|2\d|3[01])\./.test(addr.address)) score += 10;
+      candidates.push({ ip: addr.address, score });
     }
   }
-  const privateLan = candidates.find(
-    (ip) => ip.startsWith('192.168.') || ip.startsWith('10.') || /^172\.(1[6-9]|2\d|3[01])\./.test(ip),
-  );
-  return privateLan ?? candidates[0] ?? null;
+  candidates.sort((a, b) => b.score - a.score);
+  return candidates[0]?.ip ?? null;
+}
+
+function getCookieValue(cookieHeader: string | undefined, name: string): string {
+  if (!cookieHeader) return '';
+  for (const part of cookieHeader.split(';')) {
+    const eq = part.indexOf('=');
+    if (eq === -1) continue;
+    if (part.slice(0, eq).trim() === name) {
+      return decodeURIComponent(part.slice(eq + 1).trim());
+    }
+  }
+  return '';
 }
 
 const ALLOWED_EXTENSIONS = new Set([
@@ -183,6 +202,7 @@ export function createApp(options: CreateAppOptions = {}) {
   const shopStore = options.shopStore ?? new ShopStore();
   const app = express();
 
+  app.set('trust proxy', 1);
   app.use(cors());
   app.use(express.json({ limit: '50mb' }));
 
@@ -218,6 +238,11 @@ export function createApp(options: CreateAppOptions = {}) {
     }
     const provided = typeof req.body?.pin === 'string' ? req.body.pin.trim() : '';
     if (provided === configuredPin) {
+      res.cookie('docprint_pin', configuredPin, {
+        httpOnly: true,
+        sameSite: 'lax',
+        path: '/api',
+      });
       res.json({ ok: true, pinRequired: true });
       return;
     }
@@ -233,33 +258,30 @@ export function createApp(options: CreateAppOptions = {}) {
     }
 
     const fullPath = `${req.baseUrl}${req.path}`;
-    const uploadMatch = /^\/api\/jobs\/([^/]+)\/upload\/?$/.exec(fullPath);
-    if (req.method === 'POST' && uploadMatch) {
-      const jobId = decodeURIComponent(uploadMatch[1]);
-      const token =
-        (typeof req.query.token === 'string' && req.query.token.trim()) ||
-        (typeof req.body?.token === 'string' && req.body.token.trim()) ||
-        '';
-      if (token && jobManager.verifyUploadToken(jobId, token)) {
-        next();
-        return;
-      }
-    }
-
-    const providedPin = req.get('x-shop-pin')?.trim() || '';
+    const providedPin =
+      req.get('x-shop-pin')?.trim() ||
+      (typeof req.query.pin === 'string' ? req.query.pin.trim() : '') ||
+      getCookieValue(req.headers.cookie, 'docprint_pin') ||
+      '';
     if (providedPin === configuredPin) {
       next();
       return;
     }
 
-    // Browser <img> tags and EventSource cannot attach custom headers
-    if (
-      req.method === 'GET' &&
-      (/^\/api\/jobs\/[^/]+\/items\/[^/]+\/(proxy|processed)\/?$/.test(fullPath) ||
-        /^\/api\/jobs\/[^/]+\/events\/?$/.test(fullPath))
-    ) {
-      next();
-      return;
+    // Allow mobile QR endpoints without shop PIN when a valid non-empty job token is supplied
+    const jobTokenMatch = /^\/api\/jobs\/([^/]+)\/(upload|events|items\/[^/]+\/(proxy|processed))\/?$/.exec(
+      fullPath,
+    );
+    if (jobTokenMatch) {
+      const jobId = decodeURIComponent(jobTokenMatch[1]);
+      const token =
+        (typeof req.query.token === 'string' && req.query.token.trim()) ||
+        (req.method === 'POST' && typeof req.body?.token === 'string' && req.body.token.trim()) ||
+        '';
+      if (token && jobManager.verifyUploadToken(jobId, token)) {
+        next();
+        return;
+      }
     }
 
     res.status(401).json({ error: 'Shop PIN required or invalid' });
@@ -493,21 +515,33 @@ export function createApp(options: CreateAppOptions = {}) {
       const srcBuffer = await fsPromises.readFile(item.originalPath);
       const [side1Buf, side2Buf] = await splitImageBuffer(srcBuffer, direction);
 
-      const baseName = item.filename.replace(/\.[^.]+$/, '');
-      await jobManager.removeItem(jobId, itemId);
+      if (job.wiped) {
+        res.status(404).json({ error: 'Job not found or expired' });
+        return;
+      }
 
+      const baseName = item.filename.replace(/\.[^.]+$/, '');
       const frontItem = await jobManager.addFileToJob(jobId, {
         buffer: side1Buf,
         filename: `${baseName}_front.png`,
         mimeType: 'image/png',
         slot: 'front',
       });
-      const backItem = await jobManager.addFileToJob(jobId, {
-        buffer: side2Buf,
-        filename: `${baseName}_back.png`,
-        mimeType: 'image/png',
-        slot: 'back',
-      });
+      let backItem;
+      try {
+        backItem = await jobManager.addFileToJob(jobId, {
+          buffer: side2Buf,
+          filename: `${baseName}_back.png`,
+          mimeType: 'image/png',
+          slot: 'back',
+        });
+      } catch (err) {
+        await jobManager.removeItem(jobId, frontItem.itemId).catch(() => undefined);
+        throw err;
+      }
+
+      // Only remove original item after both split halves succeeded
+      await jobManager.removeItem(jobId, itemId);
 
       const updatedJob = jobManager.getPublicJob(jobId);
       res.status(201).json({
@@ -757,7 +791,7 @@ export function createApp(options: CreateAppOptions = {}) {
 
   app.put('/api/shop/pricing', async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const parsed = ShopPricingSchema.partial().safeParse(req.body ?? {});
+      const parsed = ShopPricingPatchSchema.safeParse(req.body ?? {});
       if (!parsed.success) {
         res.status(400).json({ error: 'Invalid pricing configuration', details: parsed.error.flatten() });
         return;
@@ -825,7 +859,10 @@ export function createApp(options: CreateAppOptions = {}) {
       }
 
       const rendered = await renderSheetOutput(job, renderInput);
-      const tmpPdf = path.join(os.tmpdir(), `docprint_silent_${Date.now()}.pdf`);
+      const tmpPdf = path.join(
+        os.tmpdir(),
+        `docprint_silent_${Date.now()}_${crypto.randomBytes(6).toString('hex')}.pdf`,
+      );
       await fsPromises.writeFile(tmpPdf, rendered.buffer);
 
       try {
@@ -854,8 +891,14 @@ export function createApp(options: CreateAppOptions = {}) {
           pageCount: rendered.pageCount,
         });
       } catch (err) {
-        const reason =
-          err instanceof Error ? err.message : 'Silent print spooler failed';
+        const stderr =
+          err && typeof err === 'object' && 'stderr' in err && typeof err.stderr === 'string'
+            ? err.stderr
+                .split(/\r?\n/)
+                .map((s) => s.trim())
+                .find((s) => s.length > 0 && !/powershell\.exe|print-bridge\.ps1|CategoryInfo|FullyQualifiedErrorId|At\s+.*:\d+/i.test(s))
+            : undefined;
+        const reason = stderr || `Silent print failed for printer "${printerName}"`;
         res.status(400).json({
           available: false,
           reason,

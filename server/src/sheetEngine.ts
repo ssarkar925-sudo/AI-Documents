@@ -1391,9 +1391,17 @@ export async function generateThermalReceiptPdf(opts: {
   };
 
   const drawRow = (left: string, right: string, size = 8.5, f = font, color = ink) => {
-    page.drawText(left, { x: marginX, y: curY, size, font: f, color });
+    const rw = right ? f.widthOfTextAtSize(right, size) : 0;
+    const maxLeftW = Math.max(24, usableW - (right ? rw + 8 : 0));
+    let safeLeft = left;
+    if (f.widthOfTextAtSize(safeLeft, size) > maxLeftW) {
+      while (safeLeft.length > 3 && f.widthOfTextAtSize(`${safeLeft}...`, size) > maxLeftW) {
+        safeLeft = safeLeft.slice(0, -1);
+      }
+      safeLeft = `${safeLeft}...`;
+    }
+    page.drawText(safeLeft, { x: marginX, y: curY, size, font: f, color });
     if (right) {
-      const rw = f.widthOfTextAtSize(right, size);
       page.drawText(right, {
         x: Math.max(marginX, widthPt - marginX - rw),
         y: curY,
@@ -1425,7 +1433,10 @@ export async function generateThermalReceiptPdf(opts: {
   drawRule();
 
   const now = new Date();
-  const stamp = `${now.toISOString().slice(0, 10)} ${now.toISOString().slice(11, 16)}`;
+  const pad2 = (n: number) => String(n).padStart(2, '0');
+  const stamp = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())} ${pad2(
+    now.getHours(),
+  )}:${pad2(now.getMinutes())}`;
   drawRow('Date:', stamp, bodySize, font, muted);
   drawRow('Token:', `#${opts.jobId.slice(0, 14)}`, bodySize, bold, ink);
   drawRule();

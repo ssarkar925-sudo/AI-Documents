@@ -250,6 +250,15 @@ describe('DocPrint Studio REST API Integration', () => {
     expect(updatedPricing.body.pricing.docClean).toBe(12);
     expect(updatedPricing.body.pricing.portalExport).toBe(15);
 
+    // Partial update preserves previously saved custom prices (no schema-default clobbering)
+    const partialPricing = await request(app)
+      .put('/api/shop/pricing')
+      .send({ docColor: 18 })
+      .expect(200);
+    expect(partialPricing.body.pricing.docClean).toBe(12);
+    expect(partialPricing.body.pricing.portalExport).toBe(15);
+    expect(partialPricing.body.pricing.docColor).toBe(18);
+
     // 2. Create job & upload test image
     const jobRes = await request(app).post('/api/jobs').expect(201);
     const { jobId, qrUploadUrl } = jobRes.body;
@@ -320,10 +329,21 @@ describe('DocPrint Studio REST API Integration', () => {
         .expect(401);
 
       // Mobile QR upload with valid ?token= succeeds without x-shop-pin
-      await request(app)
+      const mobileUp = await request(app)
         .post(`/api/jobs/${pinJobId}/upload?token=${encodeURIComponent(pinToken!)}`)
         .attach('files', imgBuf, 'mobile.png')
         .expect(201);
+      const pinItemId = mobileUp.body.uploaded[0].itemId;
+
+      // Proxy requires PIN, cookie, or valid ?token= when SHOP_PIN is enabled
+      await request(app).get(`/api/jobs/${pinJobId}/items/${pinItemId}/proxy`).expect(401);
+      await request(app)
+        .get(`/api/jobs/${pinJobId}/items/${pinItemId}/proxy?token=${encodeURIComponent(pinToken!)}`)
+        .expect(200);
+      await request(app)
+        .get(`/api/jobs/${pinJobId}/items/${pinItemId}/proxy`)
+        .set('x-shop-pin', '4321')
+        .expect(200);
     } finally {
       delete process.env.SHOP_PIN;
     }

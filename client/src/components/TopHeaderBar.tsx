@@ -62,7 +62,7 @@ export const TopHeaderBar: React.FC<TopHeaderBarProps> = ({
   const isLowTtl = ttlSecondsRemaining <= 300;
 
   return (
-    <header className="min-h-12 shrink-0 bg-[#FFFFFF] border-b border-[#E2E8F0] px-2.5 py-1 flex items-center justify-between gap-1.5">
+    <header className="min-h-12 shrink-0 bg-[#FFFFFF] border-b border-[#E2E8F0] px-2.5 py-1 flex flex-wrap xl:flex-nowrap items-center justify-between gap-1.5">
       {/* Left: Brand + Job ID + TTL */}
       <div className="flex items-center gap-1.5 shrink-0">
         <div className="flex items-center gap-1.5">
@@ -126,8 +126,8 @@ export const TopHeaderBar: React.FC<TopHeaderBarProps> = ({
           title="Customer Phone QR Upload (Q)"
         >
           <QrCode className="w-3.5 h-3.5" />
-          <span className="hidden xl:inline">QR Upload</span>
-          <span className="xl:hidden">QR</span>
+          <span className="hidden 2xl:inline">QR Upload</span>
+          <span className="2xl:hidden">QR</span>
         </button>
 
         <button
@@ -193,8 +193,8 @@ export const TopHeaderBar: React.FC<TopHeaderBarProps> = ({
           title="Toggle Before/After split view (or hold Space)"
         >
           <Columns2 className="w-3.5 h-3.5" />
-          <span className="hidden xl:inline">Before/After</span>
-          <span className="xl:hidden">Compare</span>
+          <span className="hidden 2xl:inline">Before/After</span>
+          <span className="2xl:hidden">Compare</span>
         </button>
 
         <a
@@ -205,8 +205,8 @@ export const TopHeaderBar: React.FC<TopHeaderBarProps> = ({
           title="Download 1:1 100mm & CR80 Calibration Test Sheet (A4)"
         >
           <Ruler className="w-3.5 h-3.5" />
-          <span className="hidden xl:inline">1:1 Test Sheet</span>
-          <span className="xl:hidden">1:1 Sheet</span>
+          <span className="hidden 2xl:inline">1:1 Test Sheet</span>
+          <span className="2xl:hidden">1:1 Sheet</span>
         </a>
       </div>
 
@@ -219,7 +219,7 @@ export const TopHeaderBar: React.FC<TopHeaderBarProps> = ({
           title="Shop Counter Dashboard & Printer Profiles"
         >
           <BarChart3 className="w-3.5 h-3.5 text-[#2563EB]" />
-          <span className="hidden xl:inline">Shop</span>
+          <span className="hidden 2xl:inline">Shop</span>
           <span className="font-mono text-[11px] font-semibold text-[#2563EB]">
             {sheetsPrintedToday}
           </span>

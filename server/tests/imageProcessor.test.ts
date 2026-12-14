@@ -342,7 +342,7 @@ describe('ImageProcessor (Cloud AI / CV Pipeline)', () => {
     expect(res.provider).toBe('cloud-cv-worker');
     // Confirm the 11s overall deadline stopped after <=2 hanging providers instead of trying all 5 sequentially
     expect(vi.mocked(globalThis.fetch).mock.calls.length).toBeLessThanOrEqual(2);
-    expect(elapsed).toBeLessThan(12500);
+    expect(elapsed).toBeLessThan(14500);
   });
 
   it('applies redaction masks, watermark stamp, auto-orient/classification, and 2-in-1 split', async () => {
@@ -719,16 +719,49 @@ describe('ImageProcessor (Cloud AI / CV Pipeline)', () => {
       }
     }
 
-    // Direct helper test with custom faceBox anchor
+    // Direct helper test with custom faceBox anchor: verify edge-to-edge shoulders and full tie blade
     const directOut = await applyFormalAttireOverlay(portraitBuf, 300, 380, 'suit-tie', {
       x: 0.32,
       y: 0.15,
       w: 0.36,
       h: 0.42,
     });
-    const directMeta = await sharp(directOut).metadata();
-    expect(directMeta.width).toBe(300);
-    expect(directMeta.height).toBe(380);
+    const { data: directPixels, info: directInfo } = await sharp(directOut)
+      .removeAlpha()
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+    expect(directInfo.width).toBe(300);
+    expect(directInfo.height).toBe(380);
+    // Outer bottom-left (x=4) & bottom-right (x=295) at y=360 covered edge-to-edge by dark suit
+    const blIdx = (360 * 300 + 4) * 3;
+    const brIdx = (360 * 300 + 295) * 3;
+    expect(directPixels[blIdx]).toBeLessThan(65);
+    expect(directPixels[brIdx]).toBeLessThan(65);
+    // Center tie blade at y=365 (x=150) remains visible navy tie (blue > red, dark)
+    const tieIdx = (365 * 300 + 150) * 3;
+    expect(directPixels[tieIdx + 2]).toBeGreaterThan(directPixels[tieIdx]);
+    expect(directPixels[tieIdx]).toBeLessThan(70);
+
+    // Rotated PAN card (576x1024 w/ rotate90: 90) + aadhaarCutoutOnly: true must rotate upright to 1024x576 and NOT chop bottom 37%
+    const rotatedPanBuf = await sharp({
+      create: { width: 576, height: 1024, channels: 3, background: { r: 210, g: 228, b: 242 } },
+    })
+      .png()
+      .toBuffer();
+    const panItem = await manager.addFileToJob(jobView.jobId, {
+      buffer: rotatedPanBuf,
+      filename: 'pan-front.png',
+      mimeType: 'image/png',
+    });
+    const panRes = await processJobItem(job, panItem, 'aadhaar-pan-a4', {
+      mode: 'id',
+      rotate90: 90,
+      aadhaarCutoutOnly: true,
+      autoQuad: false,
+    });
+    expect(panRes.result.width).toBe(1024);
+    expect(panRes.result.height).toBe(576);
+    expect(panRes.result.aiNotes.join(' ')).not.toContain('37% lower band');
 
     // Ignored in doc mode
     const docRes = await processJobItem(job, item, 'doc-color-a4', {

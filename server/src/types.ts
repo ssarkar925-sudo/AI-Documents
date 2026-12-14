@@ -148,6 +148,16 @@ export const ShopPricingSchema = z.object({
   photo4x6: z.number().min(0).max(10000).default(30),
   portalExport: z.number().min(0).max(10000).default(10),
 });
+export const ShopPricingPatchSchema = z.object({
+  currency: z.string().min(1).max(8).optional(),
+  docClean: z.number().min(0).max(10000).optional(),
+  docColor: z.number().min(0).max(10000).optional(),
+  idCard: z.number().min(0).max(10000).optional(),
+  aadhaarPan: z.number().min(0).max(10000).optional(),
+  passport8up: z.number().min(0).max(10000).optional(),
+  photo4x6: z.number().min(0).max(10000).optional(),
+  portalExport: z.number().min(0).max(10000).optional(),
+});
 export type ShopPricing = z.infer<typeof ShopPricingSchema>;
 
 export interface ShopStats {

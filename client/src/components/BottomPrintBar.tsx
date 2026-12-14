@@ -53,7 +53,7 @@ export const BottomPrintBar: React.FC<BottomPrintBarProps> = ({
         : `${sheet.copies} ${sheet.copies === 1 ? 'copy' : 'copies'}`;
 
   return (
-    <footer className="min-h-12 shrink-0 bg-[#FFFFFF] border-t border-[#E2E8F0] px-3 py-1.5 flex items-center justify-between gap-2 overflow-x-auto">
+    <footer className="min-h-12 shrink-0 bg-[#FFFFFF] border-t border-[#E2E8F0] px-3 py-1.5 flex flex-wrap xl:flex-nowrap items-center justify-between gap-2">
       {/* Left: Scale Reminder */}
       <div className="flex items-center gap-2 shrink-0">
         <div className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[#EFF6FF] border border-[#BFDBFE] text-[#1D4ED8] text-[11px] font-semibold shrink-0 whitespace-nowrap">
@@ -99,7 +99,7 @@ export const BottomPrintBar: React.FC<BottomPrintBarProps> = ({
       </div>
 
       {/* Right: Export & Print CTA */}
-      <div className="flex items-center gap-1.5 shrink-0 whitespace-nowrap">
+      <div className="flex flex-wrap xl:flex-nowrap items-center gap-1.5 min-w-0 whitespace-nowrap">
         {itemCount >= 2 && (
           <button
             type="button"

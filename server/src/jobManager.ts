@@ -473,7 +473,7 @@ export class JobManager {
   ): Promise<JobItem> {
     const job = this.getJob(jobId);
     if (!job) {
-      throw new Error('Job not found or expired');
+      throw new HttpError(404, 'Job not found or expired');
     }
 
     this.touchJob(jobId);
@@ -484,7 +484,15 @@ export class JobManager {
 
     const safeExt = isPdf ? '.pdf' : ['.jpg', '.jpeg', '.png', '.webp', '.tif', '.tiff', '.bmp'].includes(ext) ? ext : '.png';
     const originalPath = path.join(job.dirPath, `orig_${itemId}${safeExt}`);
-    await fs.writeFile(originalPath, input.buffer);
+    if (job.wiped) {
+      throw new HttpError(404, 'Job was wiped');
+    }
+    try {
+      await fs.writeFile(originalPath, input.buffer);
+    } catch {
+      if (job.wiped) throw new HttpError(404, 'Job was wiped');
+      throw new HttpError(500, 'Failed to write uploaded file');
+    }
 
     let normalizedPngBuffer: Buffer;
     let width: number;
@@ -548,63 +556,81 @@ export class JobManager {
       }
     }
 
+    if (job.wiped) {
+      await fs.rm(job.dirPath, { recursive: true, force: true }).catch(() => undefined);
+      throw new HttpError(404, 'Job was wiped');
+    }
+
     // Generate <= 2048px proxy
     const proxyPath = path.join(job.dirPath, `proxy_${itemId}.jpg`);
-    await sharp(normalizedPngBuffer)
-      .resize({
-        width: PROXY_MAX_DIMENSION,
-        height: PROXY_MAX_DIMENSION,
-        fit: 'inside',
-        withoutEnlargement: true,
-      })
-      .flatten({ background: '#ffffff' })
-      .jpeg({ quality: 92 })
-      .toFile(proxyPath);
+    try {
+      await sharp(normalizedPngBuffer)
+        .resize({
+          width: PROXY_MAX_DIMENSION,
+          height: PROXY_MAX_DIMENSION,
+          fit: 'inside',
+          withoutEnlargement: true,
+        })
+        .flatten({ background: '#ffffff' })
+        .jpeg({ quality: 92 })
+        .toFile(proxyPath);
 
-    // If PDF or BMP, store normalized source path for fast processing
-    const processSourcePath =
-      isPdf || isBmp ? path.join(job.dirPath, `src_${itemId}.png`) : originalPath;
-    if (isPdf || isBmp) {
-      await fs.writeFile(processSourcePath, normalizedPngBuffer);
-    }
+      // If PDF or BMP, store normalized source path for fast processing
+      const processSourcePath =
+        isPdf || isBmp ? path.join(job.dirPath, `src_${itemId}.png`) : originalPath;
+      if (isPdf || isBmp) {
+        await fs.writeFile(processSourcePath, normalizedPngBuffer);
+      }
 
-    const { effectiveDpi, dpiStatus } = calculateEffectiveDpi(width, height);
+      if (job.wiped) {
+        await fs.rm(job.dirPath, { recursive: true, force: true }).catch(() => undefined);
+        throw new HttpError(404, 'Job was wiped');
+      }
 
-    const item: JobItem = {
-      itemId,
-      filename: input.filename || `${itemId}${safeExt}`,
-      mimeType: input.mimeType || 'application/octet-stream',
-      sizeBytes: input.buffer.length,
-      width,
-      height,
-      slot: input.slot ?? null,
-      sourceType,
-      pageCount,
-      uploadedAt: new Date().toISOString(),
-      originalPath: processSourcePath,
-      proxyPath,
-      proxyUrl: `/api/jobs/${jobId}/items/${itemId}/proxy`,
-      effectiveDpi,
-      dpiStatus,
-      status: 'ready',
-    };
+      const { effectiveDpi, dpiStatus } = calculateEffectiveDpi(width, height);
 
-    // If slot is assigned ('front' or 'back'), clear same slot on previous item if desired or keep explicit
-    if (item.slot) {
-      for (const existing of job.items) {
-        if (existing.slot === item.slot) {
-          existing.slot = null;
+      const item: JobItem = {
+        itemId,
+        filename: input.filename || `${itemId}${safeExt}`,
+        mimeType: input.mimeType || 'application/octet-stream',
+        sizeBytes: input.buffer.length,
+        width,
+        height,
+        slot: input.slot ?? null,
+        sourceType,
+        pageCount,
+        uploadedAt: new Date().toISOString(),
+        originalPath: processSourcePath,
+        proxyPath,
+        proxyUrl: `/api/jobs/${jobId}/items/${itemId}/proxy`,
+        effectiveDpi,
+        dpiStatus,
+        status: 'ready',
+      };
+
+      // If slot is assigned ('front' or 'back'), clear same slot on previous item if desired or keep explicit
+      if (item.slot) {
+        for (const existing of job.items) {
+          if (existing.slot === item.slot) {
+            existing.slot = null;
+          }
         }
       }
+
+      job.items.push(item);
+      this.emitSse(jobId, 'item-added', {
+        jobId,
+        item: this.toPublicItem(item),
+      });
+
+      return item;
+    } catch (err) {
+      if (job.wiped) {
+        await fs.rm(job.dirPath, { recursive: true, force: true }).catch(() => undefined);
+        throw new HttpError(404, 'Job was wiped');
+      }
+      throw err;
     }
-
-    job.items.push(item);
-    this.emitSse(jobId, 'item-added', {
-      jobId,
-      item: this.toPublicItem(item),
-    });
-
-    return item;
   }
 
   /**
@@ -647,27 +673,45 @@ export class JobManager {
     this.touchJob(jobId);
     const created: JobItem[] = [];
     for (let i = 0; i < pagesToExtract; i++) {
+      if (job.wiped) {
+        throw new HttpError(404, 'Job was wiped');
+      }
       const { pngBuffer, width, height } = await rasterizePdfPage(
         pdfDoc,
         i,
         pdfBuffer,
         filename,
       );
+      if (job.wiped) {
+        throw new HttpError(404, 'Job was wiped');
+      }
       const itemId = `itm_${crypto.randomBytes(4).toString('hex')}`;
       const pageLabel = `${filename} [p${i + 1}/${totalPages}]`;
       const srcPath = path.join(job.dirPath, `src_${itemId}.png`);
       const proxyPath = path.join(job.dirPath, `proxy_${itemId}.jpg`);
-      await fs.writeFile(srcPath, pngBuffer);
-      await sharp(pngBuffer)
-        .resize({
-          width: PROXY_MAX_DIMENSION,
-          height: PROXY_MAX_DIMENSION,
-          fit: 'inside',
-          withoutEnlargement: true,
-        })
-        .flatten({ background: '#ffffff' })
-        .jpeg({ quality: 92 })
-        .toFile(proxyPath);
+      try {
+        await fs.writeFile(srcPath, pngBuffer);
+        await sharp(pngBuffer)
+          .resize({
+            width: PROXY_MAX_DIMENSION,
+            height: PROXY_MAX_DIMENSION,
+            fit: 'inside',
+            withoutEnlargement: true,
+          })
+          .flatten({ background: '#ffffff' })
+          .jpeg({ quality: 92 })
+          .toFile(proxyPath);
+      } catch (err) {
+        if (job.wiped) {
+          await fs.rm(job.dirPath, { recursive: true, force: true }).catch(() => undefined);
+          throw new HttpError(404, 'Job was wiped');
+        }
+        throw err;
+      }
+      if (job.wiped) {
+        await fs.rm(job.dirPath, { recursive: true, force: true }).catch(() => undefined);
+        throw new HttpError(404, 'Job was wiped');
+      }
 
       const { effectiveDpi, dpiStatus } = calculateEffectiveDpi(width, height);
       const itemSlot = i === 0 ? (slot ?? null) : null;

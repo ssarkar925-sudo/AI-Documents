@@ -43,6 +43,7 @@ interface CenterLiveCanvasProps {
   aiStatusText: string;
   onChangeViewMode: (view: 'edit' | 'sheet') => void;
   onToggleHandles: () => void;
+  onExitSplitCompare: () => void;
   onRefreshSheetPreview: () => void;
   onRunAutoProcess: () => void;
   onApplyGeometry: () => void;
@@ -82,6 +83,7 @@ export const CenterLiveCanvas: React.FC<CenterLiveCanvasProps> = ({
   aiStatusText,
   onChangeViewMode,
   onToggleHandles,
+  onExitSplitCompare,
   onRefreshSheetPreview,
   onRunAutoProcess,
   onApplyGeometry,
@@ -278,6 +280,13 @@ export const CenterLiveCanvas: React.FC<CenterLiveCanvasProps> = ({
     };
   }, [getLockedAspect, onApplyGeometry, onUpdateRecipe, quad, recipe, toNormalized]);
 
+  useEffect(() => {
+    setMaskMode(false);
+    maskStartRef.current = null;
+    draftMaskRef.current = null;
+    setDraftMask(null);
+  }, [item?.itemId]);
+
   const rawSrc = item?.proxyUrl || '';
   const processedSrc = item?.processedProxyUrl || '';
   const hasProcessed = Boolean(processedSrc);
@@ -306,7 +315,7 @@ export const CenterLiveCanvas: React.FC<CenterLiveCanvasProps> = ({
   return (
     <main className="flex-1 min-w-0 min-h-0 bg-[#F1F5F9] flex flex-col h-full overflow-hidden">
       {/* Canvas Top Sub-Toolbar */}
-      <div className="min-h-11 shrink-0 bg-[#FFFFFF] border-b border-[#E2E8F0] px-3 py-1.5 flex flex-wrap items-center justify-between gap-2">
+      <div className="min-h-11 shrink-0 bg-[#FFFFFF] border-b border-[#E2E8F0] px-3 py-1.5 flex flex-wrap xl:flex-nowrap items-center justify-between gap-2">
         {/* Edit View / Sheet Print Preview Tabs */}
         <div className="flex items-center gap-1 bg-[#F1F5F9] p-0.5 rounded-md border border-[#E2E8F0] shrink-0">
           <button
@@ -362,7 +371,7 @@ export const CenterLiveCanvas: React.FC<CenterLiveCanvasProps> = ({
 
         {/* Geometry & Zoom Controls */}
         {viewMode === 'edit' ? (
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
             <button
               type="button"
               disabled={!item}
@@ -386,6 +395,7 @@ export const CenterLiveCanvas: React.FC<CenterLiveCanvasProps> = ({
               disabled={!item}
               onClick={() => {
                 if (showHandles) onToggleHandles();
+                if (!maskMode && splitCompare) onExitSplitCompare();
                 setMaskMode((v) => !v);
               }}
               className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border transition-colors ${
@@ -642,7 +652,19 @@ export const CenterLiveCanvas: React.FC<CenterLiveCanvasProps> = ({
                   ((recipe?.mode ?? baseMode) === 'photo' ||
                     preset === 'passport-8up-4x6' ||
                     preset === 'passport-bg-4x6') && (
-                    <div className="absolute inset-0 pointer-events-none z-20">
+                    <div
+                      className="absolute pointer-events-none z-20"
+                      style={
+                        showHandles && !isQuadMode
+                          ? {
+                              left: `${crop.x * 100}%`,
+                              top: `${crop.y * 100}%`,
+                              width: `${crop.w * 100}%`,
+                              height: `${crop.h * 100}%`,
+                            }
+                          : { inset: 0 }
+                      }
+                    >
                       <div
                         className="absolute left-0 right-0 border-t border-dashed border-[#2563EB]"
                         style={{ top: '10%' }}
@@ -712,16 +734,33 @@ export const CenterLiveCanvas: React.FC<CenterLiveCanvasProps> = ({
                   </>
                 )}
 
+                {/* Committed Privacy Redaction Overlays (live before/during Cloud AI apply) */}
+                {!holdBefore &&
+                  (recipe?.redactions ?? []).map((box, idx) => (
+                    <div
+                      key={`redaction-${idx}`}
+                      data-testid="privacy-redaction-overlay"
+                      style={{
+                        left: `${box.x * 100}%`,
+                        top: `${box.y * 100}%`,
+                        width: `${box.w * 100}%`,
+                        height: `${box.h * 100}%`,
+                      }}
+                      className="absolute bg-[#0F172A]/85 border border-[#0F172A] pointer-events-none z-30"
+                    />
+                  ))}
+
                 {/* Privacy Redaction Draft Overlay */}
                 {draftMask && (
                   <div
+                    data-testid="privacy-redaction-draft"
                     style={{
                       left: `${draftMask.x * 100}%`,
                       top: `${draftMask.y * 100}%`,
                       width: `${draftMask.w * 100}%`,
                       height: `${draftMask.h * 100}%`,
                     }}
-                    className="absolute bg-[#0F172A]/80 border-2 border-dashed border-[#2563EB] pointer-events-none z-30"
+                    className="absolute bg-[#0F172A]/85 border-2 border-dashed border-[#2563EB] pointer-events-none z-30"
                   />
                 )}
 

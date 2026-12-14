@@ -359,7 +359,6 @@ async function callOpenAiCompatibleVision(params: {
 async function tryExternalCloudAiAnalysis(
   proxyBuffer: Buffer,
   mode: PipelineRecipe['mode'],
-  aadhaarCutoutOnly = false,
 ): Promise<ExternalAiAnalysisResult | null> {
   const configured = getConfiguredAiProviders().filter((p) => p !== 'cloud-cv-worker');
   if (configured.length === 0) {
@@ -380,9 +379,9 @@ async function tryExternalCloudAiAnalysis(
   const prompt =
     mode === 'photo'
       ? 'Analyze this photo for 35:45 passport printing. If it is a small photo sitting on a blank scanner bed, return "crop" bounding ONLY the photo. Otherwise, if it is a portrait/selfie, frame a tight 35:45 head-and-shoulders "crop" including ~8-10% clean background headroom ABOVE the top of the hair so the head is not clipped at the top edge, and exclude any bottom date/timestamp (keep crop bottom y+h <= 0.93 if timestamp exists), plus "faceBox" around the face. Use [0..1] normalized coordinates (top-left origin). Respond strictly in JSON: {"crop":{"x":0,"y":0,"w":1,"h":1},"faceBox":{"x":0.3,"y":0.2,"w":0.4,"h":0.4},"topEdge":"top","detectedType":"photo","notes":["short note"]}.'
-      : aadhaarCutoutOnly
-        ? 'Detect the 4 corners [TL,TR,BR,BL] in [0..1] normalized coords for ONLY the bottom pocket-sized Aadhaar ID card cutout below the dashed scissor line (excluding the upper address/enrollment letter). Also answer "topEdge" ("top"|"left"|"bottom"|"right") and "detectedType":"id". Respond strictly in JSON: {"quad":[{"x":0.03,"y":0.62},{"x":0.97,"y":0.62},{"x":0.97,"y":0.98},{"x":0.03,"y":0.98}],"topEdge":"top","detectedType":"id","notes":["Aadhaar bottom pocket cutout"]}.'
-        : 'Detect the 4 corners [TL,TR,BR,BL] in [0..1] normalized coords tightly INSIDE the card/page edges, excluding any surrounding red leather, desk, or underlying sheets (e.g., laminated ID card on paper, or book page). Also answer "topEdge": which edge of the raw photo currently holds the TOP of the card/text ("top"|"left"|"bottom"|"right")? And "detectedType" ("id"|"doc"). Respond strictly in JSON: {"quad":[{"x":0,"y":0},{"x":1,"y":0},{"x":1,"y":1},{"x":0,"y":1}],"topEdge":"top","detectedType":"id","notes":["short note"]}.';
+      : mode === 'id'
+        ? 'Detect the 4 corners [TL,TR,BR,BL] in [0..1] normalized coords tightly INSIDE the primary foreground ID card edges (if a smaller laminated/plastic ID card sits on top of a larger printed letter or form, crop ONLY the smaller foreground card and ignore the underlying letter), excluding any surrounding leather or desk. Also answer "topEdge": which edge of the raw photo currently holds the TOP of that foreground card ("top"|"left"|"bottom"|"right")? Respond strictly in JSON: {"quad":[{"x":0,"y":0},{"x":1,"y":0},{"x":1,"y":1},{"x":0,"y":1}],"topEdge":"top","detectedType":"id","notes":["short note"]}.'
+        : 'Detect the 4 corners [TL,TR,BR,BL] in [0..1] normalized coords tightly INSIDE the foreground page edges, excluding any surrounding leather, desk, or underlying sheets. Also answer "topEdge": which edge of the raw photo currently holds the TOP of the page/text ("top"|"left"|"bottom"|"right")? And "detectedType" ("doc"|"id"). Respond strictly in JSON: {"quad":[{"x":0,"y":0},{"x":1,"y":0},{"x":1,"y":1},{"x":0,"y":1}],"topEdge":"top","detectedType":"doc","notes":["short note"]}.';
 
   const customEndpoint = process.env.CLOUD_AI_ENDPOINT?.trim();
   if (customEndpoint) {
@@ -438,7 +437,7 @@ async function tryExternalCloudAiAnalysis(
               ],
             },
           ],
-          generationConfig: { responseMimeType: 'application/json' },
+          generationConfig: { responseMimeType: 'application/json', temperature: 0 },
         }),
         signal: controller.signal,
       });
@@ -1618,9 +1617,120 @@ export async function detectAutoOrientationAndType(
   return { detectedType, detectedRotate90 };
 }
 
+function rotateNormalizedRect(rect: CropRect, rotate90: 0 | 90 | 180 | 270): CropRect {
+  if (rotate90 === 90) {
+    return {
+      x: clamp(1 - (rect.y + rect.h), 0, 1),
+      y: clamp(rect.x, 0, 1),
+      w: clamp(rect.h, 0.01, 1),
+      h: clamp(rect.w, 0.01, 1),
+    };
+  }
+  if (rotate90 === 180) {
+    return {
+      x: clamp(1 - (rect.x + rect.w), 0, 1),
+      y: clamp(1 - (rect.y + rect.h), 0, 1),
+      w: clamp(rect.w, 0.01, 1),
+      h: clamp(rect.h, 0.01, 1),
+    };
+  }
+  if (rotate90 === 270) {
+    return {
+      x: clamp(rect.y, 0, 1),
+      y: clamp(1 - (rect.x + rect.w), 0, 1),
+      w: clamp(rect.h, 0.01, 1),
+      h: clamp(rect.w, 0.01, 1),
+    };
+  }
+  return rect;
+}
+
+/**
+ * Fast CV skin-tone face bounding box estimator used when Vision did not supply `faceBox`.
+ */
+async function estimateCvFaceBox(imageBuffer: Buffer): Promise<CropRect | undefined> {
+  const { data, info } = await sharp(imageBuffer)
+    .resize({ width: 120, height: 160, fit: 'inside', withoutEnlargement: true })
+    .removeAlpha()
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+
+  const w = info.width;
+  const h = info.height;
+  if (w < 20 || h < 20) return undefined;
+
+  const x0 = Math.floor(w * 0.14);
+  const x1 = Math.ceil(w * 0.86);
+  const y0 = Math.floor(h * 0.06);
+  const y1 = Math.ceil(h * 0.68);
+  const rowCounts = new Uint16Array(h);
+  const colCounts = new Uint16Array(w);
+  let skinPixels = 0;
+
+  for (let y = y0; y < y1; y++) {
+    for (let x = x0; x < x1; x++) {
+      const idx = (y * w + x) * 3;
+      const r = data[idx];
+      const g = data[idx + 1];
+      const b = data[idx + 2];
+      // Exclude monochrome/neutral uniform blocks so synthetic monochrome buffers keep default fallback
+      if (
+        r > 95 &&
+        g > 40 &&
+        b > 20 &&
+        r > g &&
+        r > b &&
+        Math.max(r, g, b) - Math.min(r, g, b) > 18 &&
+        r - g > 12 &&
+        r < 248
+      ) {
+        rowCounts[y]++;
+        colCounts[x]++;
+        skinPixels++;
+      }
+    }
+  }
+
+  const roiArea = Math.max(1, (x1 - x0) * (y1 - y0));
+  const skinDensity = skinPixels / roiArea;
+  // Require natural portrait face fraction (~4%..68% of upper portrait ROI, avoid full uniform skin fills)
+  if (skinDensity < 0.04 || skinDensity > 0.68) {
+    return undefined;
+  }
+
+  let minX = w;
+  let maxX = -1;
+  let minY = h;
+  let maxY = -1;
+  for (let x = x0; x < x1; x++) {
+    if (colCounts[x] >= 3) {
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+    }
+  }
+  for (let y = y0; y < y1; y++) {
+    if (rowCounts[y] >= 3) {
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+  }
+
+  if (maxX <= minX || maxY <= minY) return undefined;
+  const fw = (maxX - minX + 1) / w;
+  const fh = (maxY - minY + 1) / h;
+  if (fw < 0.14 || fw > 0.72 || fh < 0.14 || fh > 0.68) return undefined;
+
+  return {
+    x: clamp(minX / w, 0.05, 0.8),
+    y: clamp(minY / h, 0.04, 0.65),
+    w: clamp(fw, 0.14, 0.72),
+    h: clamp(fh, 0.14, 0.68),
+  };
+}
+
 /**
  * Draws a tailored vector formal-attire SVG (suit+tie, blazer+shirt, or crisp white collar)
- * anchored cleanly at the shoulders / lower neck below the face/chin.
+ * anchored cleanly at the shoulders / lower neck below the face/chin and extending edge-to-edge.
  */
 export async function applyFormalAttireOverlay(
   imageBuffer: Buffer,
@@ -1628,33 +1738,33 @@ export async function applyFormalAttireOverlay(
   h: number,
   formalAttire: PipelineRecipe['formalAttire'],
   faceBox?: CropRect,
+  bgReplace?: PipelineRecipe['aiBgReplace'],
 ): Promise<Buffer> {
   if (!formalAttire || formalAttire === 'none' || w < 16 || h < 16) {
     return imageBuffer;
   }
 
   const faceCx = faceBox ? (faceBox.x + faceBox.w / 2) * w : 0.5 * w;
-  const chinY = faceBox ? clamp((faceBox.y + faceBox.h) * h, 0.32 * h, 0.85 * h) : 0.65 * h;
-  const anchorY = faceBox ? Math.min(h * 0.84, chinY + 0.03 * h) : 0.65 * h;
-  const faceW = faceBox ? Math.max(w * 0.22, faceBox.w * w) : w * 0.34;
+  const chinY = faceBox ? clamp((faceBox.y + faceBox.h) * h, 0.32 * h, 0.82 * h) : 0.65 * h;
+  const anchorY = faceBox ? Math.min(h * 0.78, chinY + 0.018 * h) : 0.65 * h;
+  const faceW = faceBox ? Math.max(w * 0.24, faceBox.w * w) : w * 0.36;
 
-  const cx = clamp(faceCx, w * 0.2, w * 0.8);
-  const neckHalfW = Math.round(clamp(faceW * 0.34, w * 0.08, w * 0.22));
-  const shoulderHalfW = Math.round(clamp(faceW * 1.48, w * 0.36, w * 0.64));
-  const shoulderDrop = Math.round(clamp(h - anchorY, h * 0.16, h * 0.45));
+  const cx = clamp(faceCx, w * 0.25, w * 0.75);
+  const neckHalfW = Math.round(clamp(faceW * 0.36, w * 0.09, w * 0.23));
+  // Always extend shoulders past horizontal edges (-20..w+20) so wide casual sleeves/zippers never poke out
+  const shoulderHalfW = Math.round(clamp(faceW * 1.7, w * 0.58, w * 0.88));
+  const shoulderDrop = Math.round(clamp(h - anchorY, h * 0.18, h * 0.48));
   const y0 = Math.round(anchorY);
-  const yCollarTop = Math.round(y0 - Math.max(4, shoulderDrop * 0.14));
-  const yShoulderOuter = Math.round(y0 + shoulderDrop * 0.28);
-  const yBottom = h + 6;
-  const vDepth = Math.round(y0 + shoulderDrop * 0.72);
+  const yCollarTop = Math.round(y0 - Math.max(5, shoulderDrop * 0.16));
+  const yShoulderOuter = Math.round(y0 + shoulderDrop * 0.15);
+  const yBottom = h + 10;
+  const vDepth = Math.round(y0 + shoulderDrop * 0.86);
   const collarTipY = Math.round(y0 + shoulderDrop * 0.26);
 
   const leftNeck = cx - neckHalfW;
   const rightNeck = cx + neckHalfW;
-  const leftOuter = cx - shoulderHalfW;
-  const rightOuter = cx + shoulderHalfW;
-  const leftShirtOuter = cx - Math.round(shoulderHalfW * 0.96);
-  const rightShirtOuter = cx + Math.round(shoulderHalfW * 0.96);
+  const leftEdge = Math.min(-20, cx - shoulderHalfW);
+  const rightEdge = Math.max(w + 20, cx + shoulderHalfW);
 
   const parts: string[] = [
     `<defs>
@@ -1677,9 +1787,26 @@ export async function applyFormalAttireOverlay(
     </defs>`,
   ];
 
+  // Clean away raised casual selfie sleeves/shoulders outside the neck silhouette when studio background is set
+  if (bgReplace && bgReplace !== 'none') {
+    const bgHex =
+      bgReplace === 'white'
+        ? '#FFFFFF'
+        : bgReplace === 'light-gray'
+          ? '#F1F5F9'
+          : '#B9DCFA';
+    const clearTopY = Math.max(0, Math.round(yCollarTop - h * 0.11));
+    const clearLeftX = Math.max(0, Math.round(leftNeck - neckHalfW * 0.28));
+    const clearRightX = Math.min(w, Math.round(rightNeck + neckHalfW * 0.28));
+    parts.push(
+      `<rect x="-20" y="${clearTopY}" width="${clearLeftX + 20}" height="${yBottom - clearTopY}" fill="${bgHex}" />`,
+      `<rect x="${clearRightX}" y="${clearTopY}" width="${w + 20 - clearRightX}" height="${yBottom - clearTopY}" fill="${bgHex}" />`,
+    );
+  }
+
   if (formalAttire === 'white-collar') {
     parts.push(
-      `<path d="M ${leftNeck} ${yCollarTop} Q ${cx} ${y0 + Math.round(shoulderDrop * 0.22)} ${rightNeck} ${yCollarTop} C ${cx + Math.round(shoulderHalfW * 0.52)} ${y0 + 2}, ${rightShirtOuter} ${y0 + Math.round(shoulderDrop * 0.14)}, ${rightShirtOuter + 8} ${yShoulderOuter} L ${rightShirtOuter + 14} ${yBottom} L ${leftShirtOuter - 14} ${yBottom} L ${leftShirtOuter - 8} ${yShoulderOuter} C ${leftShirtOuter} ${y0 + Math.round(shoulderDrop * 0.14)}, ${cx - Math.round(shoulderHalfW * 0.52)} ${y0 + 2}, ${leftNeck} ${yCollarTop} Z" fill="url(#shirtGrad)" stroke="#cbd5e1" stroke-width="1.5" />`,
+      `<path d="M ${leftNeck - 6} ${yCollarTop} Q ${cx} ${y0 + Math.round(shoulderDrop * 0.16)} ${rightNeck + 6} ${yCollarTop} C ${cx + Math.round(shoulderHalfW * 0.46)} ${y0 - 2}, ${Math.round((cx + rightEdge) * 0.6)} ${y0 + Math.round(shoulderDrop * 0.06)}, ${rightEdge} ${yShoulderOuter} L ${rightEdge} ${yBottom} L ${leftEdge} ${yBottom} L ${leftEdge} ${yShoulderOuter} C ${Math.round((cx + leftEdge) * 0.6)} ${y0 + Math.round(shoulderDrop * 0.06)}, ${cx - Math.round(shoulderHalfW * 0.46)} ${y0 - 2}, ${leftNeck - 6} ${yCollarTop} Z" fill="url(#shirtGrad)" stroke="#cbd5e1" stroke-width="1.5" />`,
       // Folded left & right shirt collars
       `<polygon points="${leftNeck},${yCollarTop} ${cx - 2},${y0 + Math.round(shoulderDrop * 0.16)} ${cx - Math.round(neckHalfW * 1.15)},${collarTipY} ${leftNeck - Math.round(neckHalfW * 0.35)},${y0 + 4}" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.4" />`,
       `<polygon points="${rightNeck},${yCollarTop} ${cx + 2},${y0 + Math.round(shoulderDrop * 0.16)} ${cx + Math.round(neckHalfW * 1.15)},${collarTipY} ${rightNeck + Math.round(neckHalfW * 0.35)},${y0 + 4}" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.4" />`,
@@ -1692,40 +1819,40 @@ export async function applyFormalAttireOverlay(
     const isSuitTie = formalAttire === 'suit-tie';
     const jacketFill = isSuitTie ? 'url(#suitGrad)' : 'url(#blazerGrad)';
     const lapelFill = isSuitTie ? '#334155' : '#26466d';
-    const vHalf = Math.round(neckHalfW * 1.05);
+    const vHalf = Math.round(neckHalfW * 1.15);
+    const vBottomHalf = Math.round(neckHalfW * 0.68);
+    const lapelPeakOut = Math.round(neckHalfW * 2.05);
+    const lapelMidY = Math.round(y0 + shoulderDrop * 0.36);
 
-    // Inner crisp white shirt V
+    // 1. Full outer jacket halves extending edge-to-edge, leaving central shirt+tie V open down to yBottom
     parts.push(
-      `<polygon points="${leftNeck - 4},${yCollarTop} ${rightNeck + 4},${yCollarTop} ${cx + vHalf},${y0 + Math.round(shoulderDrop * 0.28)} ${cx},${vDepth + 12} ${cx - vHalf},${y0 + Math.round(shoulderDrop * 0.28)}" fill="url(#shirtGrad)" stroke="#cbd5e1" stroke-width="1.2" />`,
+      `<path d="M ${leftNeck - 6} ${yCollarTop} C ${cx - Math.round(shoulderHalfW * 0.45)} ${y0 - Math.round(shoulderDrop * 0.02)}, ${Math.round((cx + leftEdge) * 0.58)} ${y0 + Math.round(shoulderDrop * 0.06)}, ${leftEdge} ${yShoulderOuter} L ${leftEdge} ${yBottom} L ${cx - vBottomHalf} ${yBottom} L ${cx - vHalf} ${y0 + Math.round(shoulderDrop * 0.2)} Z" fill="${jacketFill}" />`,
+      `<path d="M ${rightNeck + 6} ${yCollarTop} C ${cx + Math.round(shoulderHalfW * 0.45)} ${y0 - Math.round(shoulderDrop * 0.02)}, ${Math.round((cx + rightEdge) * 0.58)} ${y0 + Math.round(shoulderDrop * 0.06)}, ${rightEdge} ${yShoulderOuter} L ${rightEdge} ${yBottom} L ${cx + vBottomHalf} ${yBottom} L ${cx + vHalf} ${y0 + Math.round(shoulderDrop * 0.2)} Z" fill="${jacketFill}" />`,
+      // 2. Crisp white shirt filling the central chest V down to yBottom
+      `<polygon points="${leftNeck - 4},${yCollarTop} ${rightNeck + 4},${yCollarTop} ${cx + vHalf},${y0 + Math.round(shoulderDrop * 0.22)} ${cx + vBottomHalf},${yBottom} ${cx - vBottomHalf},${yBottom} ${cx - vHalf},${y0 + Math.round(shoulderDrop * 0.22)}" fill="url(#shirtGrad)" stroke="#cbd5e1" stroke-width="1.2" />`,
     );
 
     if (isSuitTie) {
       const knotW = Math.max(8, Math.round(neckHalfW * 0.42));
       const knotH = Math.max(10, Math.round(shoulderDrop * 0.16));
       const knotTop = y0 + Math.round(shoulderDrop * 0.06);
-      const bladeW = Math.round(knotW * 1.15);
-      // Tie blade + knot
+      const bladeW = Math.round(knotW * 1.18);
+      // 3. Full tie blade & knot rendered ABOVE shirt V down to yBottom (never clipped by vDepth)
       parts.push(
-        `<polygon points="${cx - Math.round(knotW * 0.55)},${knotTop + knotH} ${cx + Math.round(knotW * 0.55)},${knotTop + knotH} ${cx + bladeW},${yBottom} ${cx - bladeW},${yBottom}" fill="url(#tieGrad)" />`,
+        `<polygon points="${cx - Math.round(knotW * 0.52)},${knotTop + knotH} ${cx + Math.round(knotW * 0.52)},${knotTop + knotH} ${cx + bladeW},${yBottom} ${cx - bladeW},${yBottom}" fill="url(#tieGrad)" />`,
         `<polygon points="${cx - knotW},${knotTop} ${cx + knotW},${knotTop} ${cx + Math.round(knotW * 0.62)},${knotTop + knotH} ${cx - Math.round(knotW * 0.62)},${knotTop + knotH}" fill="#172554" stroke="#0f172a" stroke-width="1" />`,
       );
     }
 
-    // Crisp shirt collar tips
+    // 4. Crisp folded white shirt collar tips beside tie knot / throat V
     parts.push(
-      `<polygon points="${leftNeck},${yCollarTop} ${cx - 2},${y0 + Math.round(shoulderDrop * 0.15)} ${cx - Math.round(neckHalfW * 1.05)},${collarTipY} ${leftNeck - Math.round(neckHalfW * 0.3)},${y0 + 4}" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.3" />`,
-      `<polygon points="${rightNeck},${yCollarTop} ${cx + 2},${y0 + Math.round(shoulderDrop * 0.15)} ${cx + Math.round(neckHalfW * 1.05)},${collarTipY} ${rightNeck + Math.round(neckHalfW * 0.3)},${y0 + 4}" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.3" />`,
-    );
-
-    // Left & right jacket shoulders/body framing the shirt V
-    const lapelPeakOut = Math.round(neckHalfW * 1.85);
-    const lapelMidY = Math.round(y0 + shoulderDrop * 0.36);
-    parts.push(
-      `<path d="M ${leftNeck - 4} ${yCollarTop} C ${cx - Math.round(shoulderHalfW * 0.56)} ${y0}, ${leftOuter} ${y0 + Math.round(shoulderDrop * 0.12)}, ${leftOuter - 12} ${yShoulderOuter} L ${leftOuter - 20} ${yBottom} L ${cx} ${yBottom} L ${cx} ${vDepth} L ${cx - vHalf} ${y0 + Math.round(shoulderDrop * 0.2)} Z" fill="${jacketFill}" />`,
-      `<path d="M ${rightNeck + 4} ${yCollarTop} C ${cx + Math.round(shoulderHalfW * 0.56)} ${y0}, ${rightOuter} ${y0 + Math.round(shoulderDrop * 0.12)}, ${rightOuter + 12} ${yShoulderOuter} L ${rightOuter + 20} ${yBottom} L ${cx} ${yBottom} L ${cx} ${vDepth} L ${cx + vHalf} ${y0 + Math.round(shoulderDrop * 0.2)} Z" fill="${jacketFill}" />`,
-      // Structured notch lapels
-      `<polygon points="${leftNeck - 4},${yCollarTop} ${cx - lapelPeakOut},${lapelMidY} ${cx - Math.round(lapelPeakOut * 0.72)},${lapelMidY + 8} ${cx},${vDepth} ${cx - vHalf},${y0 + Math.round(shoulderDrop * 0.2)}" fill="${lapelFill}" stroke="#0f172a" stroke-width="1.2" />`,
-      `<polygon points="${rightNeck + 4},${yCollarTop} ${cx + lapelPeakOut},${lapelMidY} ${cx + Math.round(lapelPeakOut * 0.72)},${lapelMidY + 8} ${cx},${vDepth} ${cx + vHalf},${y0 + Math.round(shoulderDrop * 0.2)}" fill="${lapelFill}" stroke="#0f172a" stroke-width="1.2" />`,
+      `<polygon points="${leftNeck},${yCollarTop} ${cx - 2},${y0 + Math.round(shoulderDrop * 0.15)} ${cx - Math.round(neckHalfW * 1.05)},${collarTipY} ${leftNeck - Math.round(neckHalfW * 0.35)},${y0 + 4}" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.3" />`,
+      `<polygon points="${rightNeck},${yCollarTop} ${cx + 2},${y0 + Math.round(shoulderDrop * 0.15)} ${cx + Math.round(neckHalfW * 1.05)},${collarTipY} ${rightNeck + Math.round(neckHalfW * 0.35)},${y0 + 4}" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.3" />`,
+      // 5. Left & right structured notch lapels flanking (not overlapping) the shirt V & tie
+      `<polygon points="${leftNeck - 6},${yCollarTop} ${cx - lapelPeakOut},${lapelMidY} ${cx - Math.round(lapelPeakOut * 0.72)},${lapelMidY + 8} ${cx - vBottomHalf},${yBottom} ${cx - Math.max(vBottomHalf + 6, Math.round(vHalf * 0.86))},${yBottom} ${cx - vHalf},${y0 + Math.round(shoulderDrop * 0.22)}" fill="${lapelFill}" stroke="#0f172a" stroke-width="1.2" />`,
+      `<polygon points="${rightNeck + 6},${yCollarTop} ${cx + lapelPeakOut},${lapelMidY} ${cx + Math.round(lapelPeakOut * 0.72)},${lapelMidY + 8} ${cx + vBottomHalf},${yBottom} ${cx + Math.max(vBottomHalf + 6, Math.round(vHalf * 0.86))},${yBottom} ${cx + vHalf},${y0 + Math.round(shoulderDrop * 0.22)}" fill="${lapelFill}" stroke="#0f172a" stroke-width="1.2" />`,
+      `<line x1="${cx - Math.round(vHalf * 0.92)}" y1="${vDepth}" x2="${cx - vBottomHalf}" y2="${yBottom}" stroke="#0f172a" stroke-width="1.2" />`,
+      `<line x1="${cx + Math.round(vHalf * 0.92)}" y1="${vDepth}" x2="${cx + vBottomHalf}" y2="${yBottom}" stroke="#0f172a" stroke-width="1.2" />`,
     );
   }
 
@@ -1946,7 +2073,6 @@ export async function processJobItem(
     const external = await tryExternalCloudAiAnalysis(
       proxyBuf,
       effectiveVisionMode,
-      Boolean(recipe.aadhaarCutoutOnly && recipe.mode === 'id'),
     );
     if (external) {
       provider = external.provider;
@@ -1993,23 +2119,6 @@ export async function processJobItem(
     }
   }
 
-  // Aadhaar pocket cutout fallback: if tall slip (h > w * 1.35) and no tight bottom cutout detected yet,
-  // extract the bottom 37% pocket card region (y: 0.62, h: 0.36) so Aadhaar & PAN match CR80 proportions.
-  if (recipe.aadhaarCutoutOnly && recipe.mode === 'id' && !recipe.quad && !recipe.crop) {
-    const origMeta = await sharp(buffer).metadata();
-    const ow = origMeta.width ?? item.width;
-    const oh = origMeta.height ?? item.height;
-    const quadSpanH = detectedQuad
-      ? Math.max(detectedQuad[2].y, detectedQuad[3].y) -
-        Math.min(detectedQuad[0].y, detectedQuad[1].y)
-      : 1;
-    if (oh > ow * 1.35 && (!detectedQuad || isFullFrameQuad(detectedQuad) || quadSpanH > 0.52)) {
-      detectedQuad = undefined;
-      autoCrop = { x: 0.03, y: 0.62, w: 0.94, h: 0.36 };
-      notes.push('Cropped bottom pocket Aadhaar card cutout (37% lower band)');
-    }
-  }
-
   // For auto-detected ID cards, apply a 1.8% inward safe-trim to clip laminate edges & surrounding paper/leather
   if (
     recipe.mode === 'id' &&
@@ -2036,6 +2145,13 @@ export async function processJobItem(
   // 1. Perspective warp if quad is non-rectangular / cropped
   if (detectedQuad && !isFullFrameQuad(detectedQuad)) {
     buffer = await warpPerspectiveQuad(buffer, detectedQuad);
+    // Re-check text orientation on the isolated warped ID card (unpolluted by underlying paper text)
+    if (recipe.mode === 'id' && recipe.rotate90 === 0 && detectedRotate90 === 0) {
+      const postWarpOrient = await detectAutoOrientationAndType(buffer);
+      if (postWarpOrient.detectedRotate90 !== 0) {
+        detectedRotate90 = postWarpOrient.detectedRotate90;
+      }
+    }
   }
 
   // 2. Rectangular crop (normalized)
@@ -2073,8 +2189,47 @@ export async function processJobItem(
         : 0;
   if (effectiveRotate90 !== 0) {
     buffer = await sharp(buffer).rotate(effectiveRotate90).png().toBuffer();
+    if (faceBox) {
+      faceBox = rotateNormalizedRect(faceBox, effectiveRotate90);
+    }
     if (recipe.rotate90 === 0 && detectedRotate90 !== 0) {
       notes.push(`Auto-oriented ${detectedRotate90}° upright`);
+    }
+  }
+
+  // 3b. Aadhaar pocket cutout fallback AFTER upright rotation so sideways PAN/ID cards are upright first
+  if (recipe.aadhaarCutoutOnly && recipe.mode === 'id' && !recipe.quad && !recipe.crop) {
+    const postRotMeta = await sharp(buffer).metadata();
+    const rw = postRotMeta.width ?? item.width;
+    const rh = postRotMeta.height ?? item.height;
+    if (rh > rw * 1.42) {
+      // Distinguish vertical e-Aadhaar letter (light upper paper) vs upright colored card
+      const upperBandH = Math.max(12, Math.floor(rh * 0.55));
+      const { data: upperData, info: upperInfo } = await sharp(buffer)
+        .extract({ left: 0, top: 0, width: rw, height: upperBandH })
+        .resize({ width: 120, height: 120, fit: 'inside', withoutEnlargement: true })
+        .removeAlpha()
+        .raw()
+        .toBuffer({ resolveWithObject: true });
+      let paperPixels = 0;
+      const totalUpper = Math.max(1, upperInfo.width * upperInfo.height);
+      for (let i = 0; i < totalUpper; i++) {
+        const idx = i * 3;
+        const r = upperData[idx];
+        const g = upperData[idx + 1];
+        const b = upperData[idx + 2];
+        if ((r + g + b) / 3 > 155 && Math.max(r, g, b) - Math.min(r, g, b) < 50) {
+          paperPixels++;
+        }
+      }
+      if (paperPixels / totalUpper >= 0.18) {
+        const left = clamp(Math.round(0.03 * rw), 0, rw - 1);
+        const top = clamp(Math.round(0.62 * rh), 0, rh - 1);
+        const cw = clamp(Math.round(0.94 * rw), 1, rw - left);
+        const ch = clamp(Math.round(0.36 * rh), 1, rh - top);
+        buffer = await sharp(buffer).extract({ left, top, width: cw, height: ch }).png().toBuffer();
+        notes.push('Cropped bottom pocket Aadhaar card cutout (37% lower band)');
+      }
     }
   }
 
@@ -2122,6 +2277,16 @@ export async function processJobItem(
     }
   }
 
+  // 5b. Estimate CV skin-tone faceBox if missing for portrait bg replacement or formal attire
+  if (
+    recipe.mode === 'photo' &&
+    !faceBox &&
+    ((recipe.aiBgReplace && recipe.aiBgReplace !== 'none') ||
+      (recipe.formalAttire && recipe.formalAttire !== 'none'))
+  ) {
+    faceBox = await estimateCvFaceBox(buffer);
+  }
+
   // 6. Portrait background replacement (if requested)
   if (recipe.aiBgReplace && recipe.aiBgReplace !== 'none') {
     buffer = await applyPortraitBgReplacement(buffer, recipe.aiBgReplace, faceBox);
@@ -2157,7 +2322,14 @@ export async function processJobItem(
 
   // 8b. Formal Attire Overlay (for passport/photo workflows)
   if (recipe.mode === 'photo' && recipe.formalAttire && recipe.formalAttire !== 'none') {
-    buffer = await applyFormalAttireOverlay(buffer, outW, outH, recipe.formalAttire, faceBox);
+    buffer = await applyFormalAttireOverlay(
+      buffer,
+      outW,
+      outH,
+      recipe.formalAttire,
+      faceBox,
+      recipe.aiBgReplace,
+    );
     notes.push(`Applied formal attire overlay (${recipe.formalAttire})`);
   }
 
@@ -2353,13 +2525,13 @@ export async function exportPortalOptimizedJpeg(
   let curW = baseMeta.width ?? item.width;
   let curH = baseMeta.height ?? item.height;
 
-  const qualitySteps = [92, 82, 72, 62, 52, 42, 34, 25];
+  const qualitySteps = [92, 82, 72, 62, 52, 42, 34, 25, 18, 12];
   let bestBuf: Buffer | null = null;
   let bestQuality = 92;
   let bestW = curW;
   let bestH = curH;
 
-  // Phase 1: Search JPEG quality at current resolution
+  // Phase 1: Search JPEG quality at target/current resolution (down to q=12 when exact dimensions matter)
   for (const q of qualitySteps) {
     const candidate = await sharp(working)
       .flatten({ background: '#ffffff' })
@@ -2380,10 +2552,10 @@ export async function exportPortalOptimizedJpeg(
     }
   }
 
-  // Phase 2: Iteratively scale dimensions by 0.85x if still above KB budget
-  for (let step = 0; step < 10; step++) {
-    const nextW = Math.max(32, Math.round(curW * 0.85));
-    const nextH = Math.max(32, Math.round(curH * 0.85));
+  // Phase 2: Iteratively scale dimensions by 0.85x if still above KB budget (up to 18 steps down to 16px)
+  for (let step = 0; step < 18; step++) {
+    const nextW = Math.max(16, Math.round(curW * 0.85));
+    const nextH = Math.max(16, Math.round(curH * 0.85));
     if (nextW === curW && nextH === curH) break;
     curW = nextW;
     curH = nextH;
@@ -2394,7 +2566,7 @@ export async function exportPortalOptimizedJpeg(
       .png()
       .toBuffer();
 
-    for (const q of [65, 45, 30, 25]) {
+    for (const q of [65, 45, 30, 20, 12]) {
       const candidate = await sharp(scaled)
         .jpeg({ quality: q })
         .toBuffer();

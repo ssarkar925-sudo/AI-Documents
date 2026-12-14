@@ -137,6 +137,8 @@ const CounterWorkspace: React.FC = () => {
     },
   ]);
   const [activeTabId, setActiveTabId] = useState<string>('tab-1');
+  const activeTabIdRef = useRef<string>('tab-1');
+  activeTabIdRef.current = activeTabId;
   const nextTabCounterRef = useRef<number>(2);
   const tabsRef = useRef<CustomerSession[]>(tabs);
   tabsRef.current = tabs;
@@ -151,8 +153,6 @@ const CounterWorkspace: React.FC = () => {
   const [sheetPreviewError, setSheetPreviewError] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const printIframeRef = useRef<HTMLIFrameElement | null>(null);
-  const printBlobUrlRef = useRef<string | null>(null);
   const sheetPreviewUrlRef = useRef<string | null>(null);
   const sheetPreviewAbortRef = useRef<AbortController | null>(null);
   const jobRef = useRef<JobInfo | null>(null);
@@ -172,37 +172,105 @@ const CounterWorkspace: React.FC = () => {
     return () => clearTimeout(t);
   }, [toast]);
 
-  const initNewJob = useCallback(async () => {
-    try {
-      const created = await createJob();
-      setJob(created);
-      setTtlRemaining(created.ttlSecondsRemaining ?? created.ttlSeconds ?? 1800);
-      setActiveItemId(null);
-      setBaseMode('doc');
-      setPreset('doc-clean-a4');
-      setSheet(getPresetConfig('doc-clean-a4').sheet);
-      setShowHandles(false);
-      setViewMode('edit');
-      setSplitCompare(false);
-      setAiStatusText('Cloud AI Ready');
-      autoProcessedIdsRef.current.clear();
-      autoAdaptedItemIdsRef.current.clear();
-      manualModeLockedRef.current = false;
-      if (sheetPreviewUrlRef.current) {
-        URL.revokeObjectURL(sheetPreviewUrlRef.current);
-        sheetPreviewUrlRef.current = null;
+  const updateJobForTarget = useCallback(
+    (targetJobId: string, updater: (prevJob: JobInfo) => JobInfo) => {
+      if (jobRef.current?.jobId === targetJobId) {
+        setJob((prev) => (prev && prev.jobId === targetJobId ? updater(prev) : prev));
       }
-      if (printBlobUrlRef.current) {
-        URL.revokeObjectURL(printBlobUrlRef.current);
-        printBlobUrlRef.current = null;
-      }
-      setSheetPreviewUrl(null);
-    } catch (err) {
-      showToast(
-        err instanceof Error ? err.message : 'Unable to connect to DocPrint server'
+      setTabs((prev) =>
+        prev.map((t) => {
+          if (t.job?.jobId !== targetJobId) return t;
+          const nextJob = updater(t.job);
+          const nextActiveId =
+            t.activeItemId && nextJob.items.some((i) => i.itemId === t.activeItemId)
+              ? t.activeItemId
+              : nextJob.items[0]?.itemId ?? null;
+          return { ...t, job: nextJob, activeItemId: nextActiveId };
+        })
       );
-    }
-  }, [showToast]);
+    },
+    []
+  );
+
+  const updateTabMetaForJob = useCallback(
+    (
+      targetJobId: string,
+      patch: Partial<
+        Pick<
+          CustomerSession,
+          'aiStatusText' | 'baseMode' | 'preset' | 'sheet' | 'activeItemId' | 'ttlRemaining'
+        >
+      >
+    ) => {
+      if (jobRef.current?.jobId === targetJobId) {
+        if (patch.aiStatusText !== undefined) setAiStatusText(patch.aiStatusText);
+        if (patch.baseMode !== undefined) setBaseMode(patch.baseMode);
+        if (patch.preset !== undefined) setPreset(patch.preset);
+        if (patch.sheet !== undefined) setSheet(patch.sheet);
+        if (patch.activeItemId !== undefined) setActiveItemId(patch.activeItemId);
+        if (patch.ttlRemaining !== undefined) setTtlRemaining(patch.ttlRemaining);
+      }
+      setTabs((prev) =>
+        prev.map((t) => (t.job?.jobId === targetJobId ? { ...t, ...patch } : t))
+      );
+    },
+    []
+  );
+
+  const initNewJob = useCallback(
+    async (targetTabId?: string) => {
+      const tabId = targetTabId ?? activeTabIdRef.current;
+      try {
+        const created = await createJob();
+        const ttl = created.ttlSecondsRemaining ?? created.ttlSeconds ?? 1800;
+        const defaultSheet = getPresetConfig('doc-clean-a4').sheet;
+
+        setTabs((prev) =>
+          prev.map((t) =>
+            t.id === tabId
+              ? {
+                  ...t,
+                  job: created,
+                  ttlRemaining: ttl,
+                  activeItemId: null,
+                  baseMode: 'doc',
+                  preset: 'doc-clean-a4',
+                  sheet: defaultSheet,
+                  aiStatusText: 'Cloud AI Ready',
+                  manualModeLocked: false,
+                }
+              : t
+          )
+        );
+
+        if (activeTabIdRef.current === tabId) {
+          setJob(created);
+          setTtlRemaining(ttl);
+          setActiveItemId(null);
+          setBaseMode('doc');
+          setPreset('doc-clean-a4');
+          setSheet(defaultSheet);
+          setShowHandles(false);
+          setHoldBefore(false);
+          setViewMode('edit');
+          setSplitCompare(false);
+          setAiStatusText('Cloud AI Ready');
+          manualModeLockedRef.current = false;
+          sheetPreviewAbortRef.current?.abort();
+          if (sheetPreviewUrlRef.current) {
+            URL.revokeObjectURL(sheetPreviewUrlRef.current);
+            sheetPreviewUrlRef.current = null;
+          }
+          setSheetPreviewUrl(null);
+        }
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : 'Unable to connect to DocPrint server'
+        );
+      }
+    },
+    [showToast]
+  );
 
   const refreshShopData = useCallback(async () => {
     try {
@@ -359,8 +427,10 @@ const CounterWorkspace: React.FC = () => {
       setAiStatusText(target.aiStatusText);
       manualModeLockedRef.current = target.manualModeLocked;
       setShowHandles(false);
+      setHoldBefore(false);
       setViewMode('edit');
       setSplitCompare(false);
+      sheetPreviewAbortRef.current?.abort();
       if (sheetPreviewUrlRef.current) {
         URL.revokeObjectURL(sheetPreviewUrlRef.current);
         sheetPreviewUrlRef.current = null;
@@ -420,8 +490,14 @@ const CounterWorkspace: React.FC = () => {
     setAiStatusText('Cloud AI Ready');
     manualModeLockedRef.current = false;
     setShowHandles(false);
+    setHoldBefore(false);
     setViewMode('edit');
     setSplitCompare(false);
+    sheetPreviewAbortRef.current?.abort();
+    if (sheetPreviewUrlRef.current) {
+      URL.revokeObjectURL(sheetPreviewUrlRef.current);
+      sheetPreviewUrlRef.current = null;
+    }
     setSheetPreviewUrl(null);
 
     try {
@@ -437,13 +513,10 @@ const CounterWorkspace: React.FC = () => {
             : t
         )
       );
-      setActiveTabId((curr) => {
-        if (curr === newId) {
-          setJob(created);
-          setTtlRemaining(created.ttlSecondsRemaining ?? created.ttlSeconds ?? 1800);
-        }
-        return curr;
-      });
+      if (activeTabIdRef.current === newId) {
+        setJob(created);
+        setTtlRemaining(created.ttlSecondsRemaining ?? created.ttlSeconds ?? 1800);
+      }
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Unable to create customer job');
     }
@@ -457,6 +530,10 @@ const CounterWorkspace: React.FC = () => {
       setTabs(remaining);
 
       if (closing?.job?.jobId) {
+        for (const it of closing.job.items) {
+          autoProcessedIdsRef.current.delete(it.itemId);
+          autoAdaptedItemIdsRef.current.delete(it.itemId);
+        }
         wipeJob(closing.job.jobId).catch(() => undefined);
       }
 
@@ -472,8 +549,14 @@ const CounterWorkspace: React.FC = () => {
         setAiStatusText(next.aiStatusText);
         manualModeLockedRef.current = next.manualModeLocked;
         setShowHandles(false);
+        setHoldBefore(false);
         setViewMode('edit');
         setSplitCompare(false);
+        sheetPreviewAbortRef.current?.abort();
+        if (sheetPreviewUrlRef.current) {
+          URL.revokeObjectURL(sheetPreviewUrlRef.current);
+          sheetPreviewUrlRef.current = null;
+        }
         setSheetPreviewUrl(null);
       }
     },
@@ -488,27 +571,24 @@ const CounterWorkspace: React.FC = () => {
       options?: {
         passportSize?: PassportSize;
         recipeByItemId?: Map<string, PipelineRecipe>;
+        jobId?: string;
       }
     ) => {
-      const currentJob = jobRef.current;
-      if (!currentJob || itemIds.length === 0) return;
+      const targetJobId = options?.jobId ?? jobRef.current?.jobId;
+      if (!targetJobId || itemIds.length === 0) return;
 
       const getRecipeForItem = (id: string) =>
         options?.recipeByItemId?.get(id) ?? targetRecipe;
 
-      setJob((prev) =>
-        prev
-          ? {
-              ...prev,
-              items: prev.items.map((it) =>
-                itemIds.includes(it.itemId)
-                  ? { ...it, cloudState: 'processing', recipe: getRecipeForItem(it.itemId) }
-                  : it
-              ),
-            }
-          : prev
-      );
-      setAiStatusText('Cloud AI enhancing...');
+      updateJobForTarget(targetJobId, (prev) => ({
+        ...prev,
+        items: prev.items.map((it) =>
+          itemIds.includes(it.itemId)
+            ? { ...it, cloudState: 'processing', recipe: getRecipeForItem(it.itemId) }
+            : it
+        ),
+      }));
+      updateTabMetaForJob(targetJobId, { aiStatusText: 'Cloud AI enhancing...' });
 
       try {
         const ps = options?.passportSize ?? sheet.passportSize;
@@ -516,7 +596,7 @@ const CounterWorkspace: React.FC = () => {
           ? await Promise.all(
               itemIds.map((id) =>
                 processJobItems(
-                  currentJob.jobId,
+                  targetJobId,
                   [id],
                   targetPreset,
                   getRecipeForItem(id),
@@ -526,7 +606,7 @@ const CounterWorkspace: React.FC = () => {
             )
           : [
               await processJobItems(
-                currentJob.jobId,
+                targetJobId,
                 itemIds,
                 targetPreset,
                 targetRecipe,
@@ -534,7 +614,9 @@ const CounterWorkspace: React.FC = () => {
               ),
             ];
 
-        if (jobRef.current?.jobId !== currentJob.jobId) return;
+        // Abort update only if this tab/job was closed or wiped
+        const targetTab = tabsRef.current.find((t) => t.job?.jobId === targetJobId);
+        if (!targetTab && jobRef.current?.jobId !== targetJobId) return;
 
         const stamp = Date.now();
         const resultMap = new Map(
@@ -545,49 +627,51 @@ const CounterWorkspace: React.FC = () => {
           ...responses.map((r) => r.durationMs ?? 0)
         );
 
-        setJob((prev) =>
-          prev
-            ? {
-                ...prev,
-                items: prev.items.map((it) => {
-                  const p = resultMap.get(it.itemId);
-                  if (!p) return it;
-                  const baseRec = getRecipeForItem(it.itemId);
-                  const sep = p.processedProxyUrl.includes('?') ? '&' : '?';
-                  const notes = Array.isArray(p.aiNotes)
-                    ? p.aiNotes.map(String)
-                    : typeof p.aiNotes === 'string' && p.aiNotes
-                      ? [p.aiNotes]
-                      : it.aiNotes;
-                  return {
-                    ...it,
-                    processedProxyUrl: `${p.processedProxyUrl}${sep}t=${stamp}`,
-                    detectedQuad: p.detectedQuad ?? it.detectedQuad,
-                    detectedType: p.detectedType ?? it.detectedType,
-                    detectedRotate90: p.detectedRotate90 ?? it.detectedRotate90,
-                    effectiveDpi: p.effectiveDpi,
-                    dpiStatus: p.dpiStatus,
-                    aiNotes: notes,
-                    cloudState: 'ready',
-                    recipe: {
-                      ...baseRec,
-                      quad: baseRec.quad ?? p.detectedQuad,
-                      rotate90:
-                        baseRec.autoOrient !== false &&
-                        baseRec.rotate90 === 0 &&
-                        typeof p.detectedRotate90 === 'number'
-                          ? p.detectedRotate90
-                          : baseRec.rotate90,
-                    },
-                  };
-                }),
-              }
-            : prev
-        );
+        updateJobForTarget(targetJobId, (prev) => ({
+          ...prev,
+          items: prev.items.map((it) => {
+            const p = resultMap.get(it.itemId);
+            if (!p) return it;
+            const baseRec = getRecipeForItem(it.itemId);
+            const sep = p.processedProxyUrl.includes('?') ? '&' : '?';
+            const notes = Array.isArray(p.aiNotes)
+              ? p.aiNotes.map(String)
+              : typeof p.aiNotes === 'string' && p.aiNotes
+                ? [p.aiNotes]
+                : it.aiNotes;
+            return {
+              ...it,
+              processedProxyUrl: `${p.processedProxyUrl}${sep}t=${stamp}`,
+              detectedQuad: p.detectedQuad ?? it.detectedQuad,
+              detectedType: p.detectedType ?? it.detectedType,
+              detectedRotate90: p.detectedRotate90 ?? it.detectedRotate90,
+              effectiveDpi: p.effectiveDpi,
+              dpiStatus: p.dpiStatus,
+              aiNotes: notes,
+              cloudState: 'ready',
+              recipe: {
+                ...baseRec,
+                quad: baseRec.quad ?? p.detectedQuad,
+                rotate90:
+                  baseRec.autoOrient !== false &&
+                  baseRec.rotate90 === 0 &&
+                  typeof p.detectedRotate90 === 'number'
+                    ? p.detectedRotate90
+                    : baseRec.rotate90,
+              },
+            };
+          }),
+        }));
 
         // Auto-Classify & Auto-Orient UX notification + preset adaptation when Auto-Detect is ON
         const allProc = responses.flatMap((r) => r.processed);
         const firstProc = allProc[0];
+        const tabSnapshot = tabsRef.current.find((t) => t.job?.jobId === targetJobId);
+        const isLocked =
+          jobRef.current?.jobId === targetJobId
+            ? manualModeLockedRef.current
+            : Boolean(tabSnapshot?.manualModeLocked);
+
         if (
           firstProc &&
           autoDetectMode &&
@@ -597,7 +681,11 @@ const CounterWorkspace: React.FC = () => {
             autoAdaptedItemIdsRef.current.add(p.itemId);
           }
           const anyId = allProc.some((p) => p.detectedType === 'id');
-          const totalCount = jobRef.current?.items.length ?? itemIds.length;
+          const latestTabJob =
+            jobRef.current?.jobId === targetJobId
+              ? jobRef.current
+              : tabsRef.current.find((t) => t.job?.jobId === targetJobId)?.job;
+          const totalCount = latestTabJob?.items.length ?? itemIds.length;
           const detType = anyId ? 'id' : firstProc.detectedType;
           const detRot = firstProc.detectedRotate90;
           const typeLabel =
@@ -609,7 +697,7 @@ const CounterWorkspace: React.FC = () => {
           const shouldAutoSwitchToAadhaarPan =
             totalCount >= 3 && anyId && targetPreset !== 'aadhaar-pan-a4';
           if (
-            !manualModeLockedRef.current &&
+            !isLocked &&
             ((detType && detType !== targetRecipe.mode) || shouldAutoSwitchToAadhaarPan)
           ) {
             const nextPreset: PresetId =
@@ -623,14 +711,18 @@ const CounterWorkspace: React.FC = () => {
                     : 'passport-8up-4x6'
                   : 'doc-clean-a4';
             const cfg = getPresetConfig(nextPreset, ps);
-            setBaseMode(detType ?? 'id');
-            setPreset(nextPreset);
-            setSheet((prevSheet) => ({ ...cfg.sheet, pageLayout: prevSheet.pageLayout }));
+            const currentLayout =
+              tabSnapshot?.sheet.pageLayout ?? sheet.pageLayout;
+            updateTabMetaForJob(targetJobId, {
+              baseMode: detType ?? 'id',
+              preset: nextPreset,
+              sheet: { ...cfg.sheet, pageLayout: currentLayout },
+            });
 
             // Re-run process once with the auto-detected preset's color/bg/crop recipe
             const targetIds =
               nextPreset === 'aadhaar-pan-a4'
-                ? (jobRef.current?.items.slice(0, 4).map((i) => i.itemId) ?? itemIds)
+                ? (latestTabJob?.items.slice(0, 4).map((i) => i.itemId) ?? itemIds)
                 : itemIds;
             const adaptedRecipe: PipelineRecipe = {
               ...createDefaultRecipe(detType ?? 'id'),
@@ -643,149 +735,162 @@ const CounterWorkspace: React.FC = () => {
             };
             await runProcessRef.current(targetIds, nextPreset, adaptedRecipe, {
               passportSize: cfg.sheet.passportSize,
+              jobId: targetJobId,
             });
             return;
           }
         }
 
         const sec = maxDuration ? (maxDuration / 1000).toFixed(1) : '0.8';
-        setAiStatusText(`Cloud AI Ready · ${sec}s`);
+        updateTabMetaForJob(targetJobId, { aiStatusText: `Cloud AI Ready · ${sec}s` });
       } catch (err) {
-        if (jobRef.current?.jobId !== currentJob.jobId) return;
-        setJob((prev) =>
-          prev
-            ? {
-                ...prev,
-                items: prev.items.map((it) =>
-                  itemIds.includes(it.itemId) ? { ...it, cloudState: 'error' } : it
-                ),
-              }
-            : prev
-        );
-        setAiStatusText('Cloud AI Error');
+        updateJobForTarget(targetJobId, (prev) => ({
+          ...prev,
+          items: prev.items.map((it) =>
+            itemIds.includes(it.itemId) ? { ...it, cloudState: 'error' } : it
+          ),
+        }));
+        updateTabMetaForJob(targetJobId, { aiStatusText: 'Cloud AI Error' });
         showToast(err instanceof Error ? err.message : 'Cloud AI processing failed');
       }
     },
-    [autoDetectMode, sheet.passportSize, showToast]
+    [autoDetectMode, sheet.pageLayout, sheet.passportSize, showToast, updateJobForTarget, updateTabMetaForJob]
   );
 
   const runProcessRef = useRef(runProcess);
   runProcessRef.current = runProcess;
 
-  // Merge newly synced items from server without clobbering local recipes/slots
-  // and auto-process newly arrived QR uploads + assign front/back slots in doc/id mode
-  const syncJobFromServer = useCallback(async (jobId: string) => {
-    try {
-      const latest = await getJob(jobId);
-      // Guard against stale response arriving after End & Wipe
-      if (jobRef.current?.jobId !== jobId) return;
+  // Merge newly synced items from server for any open tab without clobbering local recipes/slots
+  const syncJobFromServer = useCallback(
+    async (jobId: string) => {
+      try {
+        const latest = await getJob(jobId);
+        // Guard against stale response arriving after End & Wipe / tab close
+        const matchingTab = tabsRef.current.find((t) => t.job?.jobId === jobId);
+        const isActiveJob = jobRef.current?.jobId === jobId;
+        if (!isActiveJob && !matchingTab) return;
 
-      if (typeof latest.ttlSecondsRemaining === 'number') {
-        setTtlRemaining(latest.ttlSecondsRemaining);
-      }
+        if (typeof latest.ttlSecondsRemaining === 'number') {
+          updateTabMetaForJob(jobId, { ttlRemaining: latest.ttlSecondsRemaining });
+        }
 
-      const prevJob = jobRef.current;
-      const existingMap = new Map((prevJob?.items ?? []).map((it) => [it.itemId, it]));
-      const newlyArrivedIds: string[] = [];
+        const prevJob = isActiveJob ? jobRef.current : matchingTab?.job ?? null;
+        const tabMode = isActiveJob ? baseMode : matchingTab?.baseMode ?? 'doc';
+        const tabPreset = isActiveJob ? preset : matchingTab?.preset ?? 'doc-clean-a4';
+        const tabPassportSize = isActiveJob
+          ? sheet.passportSize
+          : matchingTab?.sheet.passportSize ?? '35x45mm';
 
-      let hasFront =
-        (prevJob?.items ?? []).some((i) => i.slot === 'front') ||
-        latest.items.some((i) => i.slot === 'front');
-      let hasBack =
-        (prevJob?.items ?? []).some((i) => i.slot === 'back') ||
-        latest.items.some((i) => i.slot === 'back');
+        const existingMap = new Map((prevJob?.items ?? []).map((it) => [it.itemId, it]));
+        const newlyArrivedIds: string[] = [];
 
-      const autoRecipe: PipelineRecipe = {
-        ...createDefaultRecipe(baseMode),
-        ...getPresetConfig(preset, sheet.passportSize).recipePatch,
-        mode: baseMode,
-        quad: undefined,
-        crop: undefined,
-        autoQuad: true,
-        aiEnhance: true,
-      };
+        let hasFront =
+          (prevJob?.items ?? []).some((i) => i.slot === 'front') ||
+          latest.items.some((i) => i.slot === 'front');
+        let hasBack =
+          (prevJob?.items ?? []).some((i) => i.slot === 'back') ||
+          latest.items.some((i) => i.slot === 'back');
 
-      const mergedItems: JobItem[] = [];
-      for (const srv of latest.items) {
-        const local = existingMap.get(srv.itemId);
-        if (local) {
-          mergedItems.push({
-            ...srv,
-            slot: local.slot ?? srv.slot,
-            recipe: local.recipe,
-            processedProxyUrl: local.processedProxyUrl ?? srv.processedProxyUrl,
-            detectedQuad: local.detectedQuad ?? srv.detectedQuad,
-            effectiveDpi: local.effectiveDpi ?? srv.effectiveDpi,
-            dpiStatus: local.dpiStatus ?? srv.dpiStatus,
-            cloudState: local.cloudState,
-          });
-        } else {
-          let assignedSlot: SlotType | undefined = srv.slot;
-          if (!assignedSlot && (baseMode === 'doc' || baseMode === 'id')) {
-            if (!hasFront) {
-              assignedSlot = 'front';
-              hasFront = true;
-            } else if (!hasBack) {
-              assignedSlot = 'back';
-              hasBack = true;
+        const autoRecipe: PipelineRecipe = {
+          ...createDefaultRecipe(tabMode),
+          ...getPresetConfig(tabPreset, tabPassportSize).recipePatch,
+          mode: tabMode,
+          quad: undefined,
+          crop: undefined,
+          autoQuad: true,
+          aiEnhance: true,
+        };
+
+        const mergedItems: JobItem[] = [];
+        for (const srv of latest.items) {
+          const local = existingMap.get(srv.itemId);
+          if (local) {
+            mergedItems.push({
+              ...srv,
+              slot: local.slot ?? srv.slot,
+              recipe: local.recipe,
+              processedProxyUrl: local.processedProxyUrl ?? srv.processedProxyUrl,
+              detectedQuad: local.detectedQuad ?? srv.detectedQuad,
+              effectiveDpi: local.effectiveDpi ?? srv.effectiveDpi,
+              dpiStatus: local.dpiStatus ?? srv.dpiStatus,
+              cloudState: local.cloudState,
+            });
+          } else {
+            let assignedSlot: SlotType | undefined = srv.slot;
+            if (!assignedSlot && (tabMode === 'doc' || tabMode === 'id')) {
+              if (!hasFront) {
+                assignedSlot = 'front';
+                hasFront = true;
+              } else if (!hasBack) {
+                assignedSlot = 'back';
+                hasBack = true;
+              }
+              if (assignedSlot) {
+                updateItemSlot(jobId, srv.itemId, assignedSlot).catch(() => undefined);
+              }
             }
-            if (assignedSlot) {
-              updateItemSlot(jobId, srv.itemId, assignedSlot).catch(() => undefined);
+            if (
+              uploadingInFlightRef.current === 0 &&
+              !autoProcessedIdsRef.current.has(srv.itemId) &&
+              !srv.processedProxyUrl
+            ) {
+              autoProcessedIdsRef.current.add(srv.itemId);
+              newlyArrivedIds.push(srv.itemId);
             }
+            mergedItems.push({
+              ...srv,
+              slot: assignedSlot,
+              recipe: autoRecipe,
+            });
           }
-          // Skip auto-process while a local uploadFiles/clipboard call is in flight (it handles its own batch)
-          if (
-            uploadingInFlightRef.current === 0 &&
-            !autoProcessedIdsRef.current.has(srv.itemId) &&
-            !srv.processedProxyUrl
-          ) {
-            autoProcessedIdsRef.current.add(srv.itemId);
-            newlyArrivedIds.push(srv.itemId);
-          }
-          mergedItems.push({
-            ...srv,
-            slot: assignedSlot,
-            recipe: autoRecipe,
+        }
+
+        updateJobForTarget(jobId, () => ({ ...latest, items: mergedItems }));
+
+        if (newlyArrivedIds.length > 0) {
+          await runProcessRef.current(newlyArrivedIds, tabPreset, autoRecipe, {
+            passportSize: tabPassportSize,
+            jobId,
           });
         }
+      } catch {
+        // Silent retry on next poll/event
       }
-
-      if (jobRef.current?.jobId !== jobId) return;
-      setJob((prev) => {
-        if (!prev || prev.jobId !== jobId) return prev;
-        return { ...latest, items: mergedItems };
-      });
-      setActiveItemId((curr) => {
-        if (curr) return curr;
-        return latest.items[0]?.itemId ?? null;
-      });
-
-      if (newlyArrivedIds.length > 0) {
-        await runProcess(newlyArrivedIds, preset, autoRecipe);
-      }
-    } catch {
-      // Silent retry on next poll/event
-    }
-  }, [baseMode, preset, runProcess, sheet.passportSize]);
+    },
+    [baseMode, preset, sheet.passportSize, updateJobForTarget, updateTabMetaForJob]
+  );
 
   const syncJobRef = useRef(syncJobFromServer);
   syncJobRef.current = syncJobFromServer;
 
-  // SSE + polling fallback for live Mobile QR uploads (depends strictly on jobId so EventSource stays stable)
+  const openTabJobIdsKey = useMemo(() => {
+    const ids = new Set<string>();
+    if (job?.jobId) ids.add(job.jobId);
+    for (const t of tabs) {
+      if (t.job?.jobId) ids.add(t.job.jobId);
+    }
+    return Array.from(ids).sort().join(',');
+  }, [job?.jobId, tabs]);
+
+  // SSE + polling fallback across all open customer tabs for live Mobile QR uploads
   useEffect(() => {
-    const activeJobId = job?.jobId;
-    if (!activeJobId) return;
-    const unsub = subscribeJobEvents(activeJobId, () => {
-      syncJobRef.current(activeJobId);
-    });
+    const jobIds = openTabJobIdsKey ? openTabJobIdsKey.split(',') : [];
+    if (jobIds.length === 0) return;
+    const unsubs = jobIds.map((id) =>
+      subscribeJobEvents(id, () => {
+        syncJobRef.current(id);
+      })
+    );
     const poll = setInterval(() => {
-      syncJobRef.current(activeJobId);
+      for (const id of jobIds) {
+        syncJobRef.current(id);
+      }
     }, 3500);
     return () => {
-      unsub();
+      for (const unsub of unsubs) unsub();
       clearInterval(poll);
     };
-  }, [job?.jobId]);
+  }, [openTabJobIdsKey]);
 
   const activeItem = useMemo(() => {
     if (!job) return null;
@@ -1006,8 +1111,7 @@ const CounterWorkspace: React.FC = () => {
           })
         );
 
-        setJob((prev) => {
-          if (!prev || prev.jobId !== currentJob.jobId) return prev;
+        updateJobForTarget(currentJob.jobId, (prev) => {
           const prevIds = new Set(prev.items.map((i) => i.itemId));
           const dedupedNew = prepared.filter((p) => !prevIds.has(p.itemId));
           const merged = prev.items.map((existing) => {
@@ -1020,22 +1124,23 @@ const CounterWorkspace: React.FC = () => {
           };
         });
         const firstNew = prepared[0];
-        setActiveItemId(firstNew.itemId);
+        updateTabMetaForJob(currentJob.jobId, { activeItemId: firstNew.itemId });
 
         // Immediately trigger Cloud AI Auto-Process (with quad: undefined so each item auto-detects)
         await runProcess(
           prepared.map((p) => p.itemId),
           effectivePreset,
-          prepared[0].recipe
+          prepared[0].recipe,
+          { jobId: currentJob.jobId }
         );
       } catch (err) {
-        setAiStatusText('Upload Failed');
+        updateTabMetaForJob(currentJob.jobId, { aiStatusText: 'Upload Failed' });
         showToast(err instanceof Error ? err.message : 'Upload failed');
       } finally {
         uploadingInFlightRef.current = Math.max(0, uploadingInFlightRef.current - 1);
       }
     },
-    [autoDetectMode, baseMode, preset, runProcess, sheet.passportSize, showToast]
+    [autoDetectMode, baseMode, preset, runProcess, sheet.passportSize, showToast, updateJobForTarget, updateTabMetaForJob]
   );
 
   // Paste handler (Ctrl+V anywhere)
@@ -1043,24 +1148,31 @@ const CounterWorkspace: React.FC = () => {
     async (blob: Blob, filename = `paste-${Date.now()}.png`) => {
       const currentJob = jobRef.current;
       if (!currentJob) return;
+      const targetJobId = currentJob.jobId;
+      const targetBaseMode = baseMode;
+      const targetPreset = preset;
+      const targetPassportSize = sheet.passportSize;
       const reader = new FileReader();
       reader.onload = async () => {
         const dataUrl = String(reader.result || '');
         if (!dataUrl) return;
         uploadingInFlightRef.current += 1;
-        setAiStatusText('Uploading pasted image...');
+        updateTabMetaForJob(targetJobId, { aiStatusText: 'Uploading pasted image...' });
         try {
-          const uploaded = await uploadDataUrl(currentJob.jobId, dataUrl, filename);
-          if (uploaded.length === 0 || jobRef.current?.jobId !== currentJob.jobId) return;
+          const uploaded = await uploadDataUrl(targetJobId, dataUrl, filename);
+          const targetJobSnapshot =
+            tabsRef.current.find((t) => t.job?.jobId === targetJobId)?.job ??
+            (jobRef.current?.jobId === targetJobId ? jobRef.current : null);
+          if (uploaded.length === 0 || !targetJobSnapshot) return;
 
-          const existingItems = jobRef.current.items;
+          const existingItems = targetJobSnapshot.items;
           let hasFront = existingItems.some((i) => i.slot === 'front');
           let hasBack = existingItems.some((i) => i.slot === 'back');
 
           const recipe: PipelineRecipe = {
-            ...createDefaultRecipe(baseMode),
-            ...getPresetConfig(preset, sheet.passportSize).recipePatch,
-            mode: baseMode,
+            ...createDefaultRecipe(targetBaseMode),
+            ...getPresetConfig(targetPreset, targetPassportSize).recipePatch,
+            mode: targetBaseMode,
             quad: undefined,
             crop: undefined,
             autoQuad: true,
@@ -1070,7 +1182,7 @@ const CounterWorkspace: React.FC = () => {
             uploaded.map(async (u) => {
               autoProcessedIdsRef.current.add(u.itemId);
               let assignedSlot: SlotType | undefined = u.slot;
-              if (!assignedSlot && (baseMode === 'id' || baseMode === 'doc')) {
+              if (!assignedSlot && (targetBaseMode === 'id' || targetBaseMode === 'doc')) {
                 if (!hasFront) {
                   assignedSlot = 'front';
                   hasFront = true;
@@ -1079,23 +1191,26 @@ const CounterWorkspace: React.FC = () => {
                   hasBack = true;
                 }
                 if (assignedSlot) {
-                  await updateItemSlot(currentJob.jobId, u.itemId, assignedSlot).catch(() => undefined);
+                  await updateItemSlot(targetJobId, u.itemId, assignedSlot).catch(() => undefined);
                 }
               }
               return { ...u, slot: assignedSlot, recipe };
             })
           );
-          setJob((prev) => {
-            if (!prev || prev.jobId !== currentJob.jobId) return prev;
+          updateJobForTarget(targetJobId, (prev) => {
             const prevIds = new Set(prev.items.map((i) => i.itemId));
             const dedupedNew = prepared.filter((p) => !prevIds.has(p.itemId));
             return { ...prev, items: [...prev.items, ...dedupedNew] };
           });
-          setActiveItemId(prepared[0].itemId);
+          if (jobRef.current?.jobId === targetJobId) {
+            setActiveItemId(prepared[0].itemId);
+          }
+          updateTabMetaForJob(targetJobId, { activeItemId: prepared[0].itemId });
           await runProcess(
             prepared.map((p) => p.itemId),
-            preset,
-            recipe
+            targetPreset,
+            recipe,
+            { jobId: targetJobId }
           );
         } catch (err) {
           showToast(err instanceof Error ? err.message : 'Paste upload failed');
@@ -1105,7 +1220,15 @@ const CounterWorkspace: React.FC = () => {
       };
       reader.readAsDataURL(blob);
     },
-    [activeItem?.recipe.watermark, baseMode, preset, runProcess, sheet.passportSize, showToast]
+    [
+      baseMode,
+      preset,
+      runProcess,
+      sheet.passportSize,
+      showToast,
+      updateJobForTarget,
+      updateTabMetaForJob,
+    ]
   );
 
   useEffect(() => {
@@ -1394,35 +1517,46 @@ const CounterWorkspace: React.FC = () => {
     async (itemId: string) => {
       const currentJob = jobRef.current;
       if (!currentJob) return;
-      setAiStatusText('Splitting 2-in-1 image...');
+      const targetJobId = currentJob.jobId;
+      const targetBaseMode = baseMode;
+      const targetPreset = preset;
+      const targetPassportSize = sheet.passportSize;
+      const targetWatermark = activeItem?.recipe.watermark ?? 'none';
+
+      updateTabMetaForJob(targetJobId, { aiStatusText: 'Splitting 2-in-1 image...' });
       try {
         const { items: splitHalves, allItems } = await splitJobItem(
-          currentJob.jobId,
+          targetJobId,
           itemId,
           'auto'
         );
-        if (jobRef.current?.jobId !== currentJob.jobId) return;
+        const targetTabJob =
+          tabsRef.current.find((t) => t.job?.jobId === targetJobId)?.job ??
+          (jobRef.current?.jobId === targetJobId ? jobRef.current : null);
+        if (!targetTabJob) return;
 
-        const targetMode: BaseMode = baseMode === 'photo' ? 'id' : baseMode;
-        if (baseMode === 'photo') {
-          setBaseMode('id');
-          setPreset('id-fb-a4');
-          setSheet(getPresetConfig('id-fb-a4', sheet.passportSize).sheet);
+        const targetMode: BaseMode = targetBaseMode === 'photo' ? 'id' : targetBaseMode;
+        const nextPreset: PresetId = targetBaseMode === 'photo' ? 'id-fb-a4' : targetPreset;
+        if (targetBaseMode === 'photo') {
+          updateTabMetaForJob(targetJobId, {
+            baseMode: 'id',
+            preset: 'id-fb-a4',
+            sheet: getPresetConfig('id-fb-a4', targetPassportSize).sheet,
+          });
         }
 
         const baseRecipe: PipelineRecipe = {
           ...createDefaultRecipe(targetMode),
-          ...getPresetConfig(baseMode === 'photo' ? 'id-fb-a4' : preset, sheet.passportSize)
-            .recipePatch,
+          ...getPresetConfig(nextPreset, targetPassportSize).recipePatch,
           mode: targetMode,
           quad: undefined,
           crop: undefined,
           autoQuad: true,
           aiEnhance: true,
-          watermark: activeItem?.recipe.watermark ?? 'none',
+          watermark: targetWatermark,
         };
 
-        const existingMap = new Map(currentJob.items.map((it) => [it.itemId, it]));
+        const existingMap = new Map(targetTabJob.items.map((it) => [it.itemId, it]));
         const nextItems: JobItem[] = (allItems.length > 0 ? allItems : splitHalves).map(
           (srv) => {
             autoProcessedIdsRef.current.add(srv.itemId);
@@ -1434,33 +1568,47 @@ const CounterWorkspace: React.FC = () => {
           }
         );
 
-        setJob((prev) =>
-          prev && prev.jobId === currentJob.jobId
-            ? { ...prev, items: nextItems }
-            : prev
-        );
+        updateJobForTarget(targetJobId, (prev) => ({ ...prev, items: nextItems }));
         const firstSplit = splitHalves[0] ?? nextItems[0];
-        if (firstSplit) setActiveItemId(firstSplit.itemId);
+        if (firstSplit) {
+          if (jobRef.current?.jobId === targetJobId) {
+            setActiveItemId(firstSplit.itemId);
+          }
+          updateTabMetaForJob(targetJobId, { activeItemId: firstSplit.itemId });
+        }
 
         const toProcess = (splitHalves.length > 0 ? splitHalves : nextItems).map(
           (i) => i.itemId
         );
-        await runProcess(toProcess, baseMode === 'photo' ? 'id-fb-a4' : preset, baseRecipe);
+        await runProcess(toProcess, nextPreset, baseRecipe, { jobId: targetJobId });
         showToast('Split 2-in-1 into Front & Back on same page.');
       } catch (err) {
-        setAiStatusText('Split Failed');
+        updateTabMetaForJob(targetJobId, { aiStatusText: 'Split Failed' });
         showToast(err instanceof Error ? err.message : 'Split 2-in-1 failed');
       }
     },
-    [activeItem?.recipe.watermark, baseMode, preset, runProcess, sheet.passportSize, showToast]
+    [
+      activeItem?.recipe.watermark,
+      baseMode,
+      preset,
+      runProcess,
+      sheet.passportSize,
+      showToast,
+      updateJobForTarget,
+      updateTabMetaForJob,
+    ]
   );
 
   const handleScanWia = useCallback(async () => {
     const currentJob = jobRef.current;
     if (!currentJob) return;
+    const targetJobId = currentJob.jobId;
+    const targetBaseMode = baseMode;
+    const targetPreset = preset;
+    const targetPassportSize = sheet.passportSize;
     setScanning(true);
     try {
-      const res = await scanWithWia(currentJob.jobId);
+      const res = await scanWithWia(targetJobId);
       if (!res.available || res.items.length === 0) {
         showToast(
           res.reason
@@ -1471,10 +1619,15 @@ const CounterWorkspace: React.FC = () => {
         return;
       }
 
+      const targetTabJob =
+        tabsRef.current.find((t) => t.job?.jobId === targetJobId)?.job ??
+        (jobRef.current?.jobId === targetJobId ? jobRef.current : null);
+      if (!targetTabJob) return;
+
       const recipe: PipelineRecipe = {
-        ...createDefaultRecipe(baseMode),
-        ...getPresetConfig(preset, sheet.passportSize).recipePatch,
-        mode: baseMode,
+        ...createDefaultRecipe(targetBaseMode),
+        ...getPresetConfig(targetPreset, targetPassportSize).recipePatch,
+        mode: targetBaseMode,
         quad: undefined,
         crop: undefined,
         autoQuad: true,
@@ -1484,16 +1637,20 @@ const CounterWorkspace: React.FC = () => {
         autoProcessedIdsRef.current.add(it.itemId);
         return { ...it, recipe };
       });
-      setJob((prev) =>
-        prev && prev.jobId === currentJob.jobId
-          ? { ...prev, items: [...prev.items, ...prepared] }
-          : prev
-      );
-      setActiveItemId(prepared[0].itemId);
+      updateJobForTarget(targetJobId, (prev) => {
+        const prevIds = new Set(prev.items.map((i) => i.itemId));
+        const dedupedNew = prepared.filter((p) => !prevIds.has(p.itemId));
+        return { ...prev, items: [...prev.items, ...dedupedNew] };
+      });
+      if (jobRef.current?.jobId === targetJobId) {
+        setActiveItemId(prepared[0].itemId);
+      }
+      updateTabMetaForJob(targetJobId, { activeItemId: prepared[0].itemId });
       await runProcess(
         prepared.map((p) => p.itemId),
-        preset,
-        recipe
+        targetPreset,
+        recipe,
+        { jobId: targetJobId }
       );
     } catch {
       showToast('Scanner unavailable — opening file picker.');
@@ -1501,7 +1658,15 @@ const CounterWorkspace: React.FC = () => {
     } finally {
       setScanning(false);
     }
-  }, [baseMode, preset, runProcess, sheet.passportSize, showToast]);
+  }, [
+    baseMode,
+    preset,
+    runProcess,
+    sheet.passportSize,
+    showToast,
+    updateJobForTarget,
+    updateTabMetaForJob,
+  ]);
 
   const handleSelectProfile = useCallback(
     (profileId: string) => {
@@ -1550,27 +1715,39 @@ const CounterWorkspace: React.FC = () => {
 
   const handleToggleAadhaarCutout = useCallback(
     (enabled: boolean) => {
-      if (!activeItem) return;
-      const nextRecipe: PipelineRecipe = {
-        ...activeItem.recipe,
-        aadhaarCutoutOnly: enabled,
-        quad: undefined,
-        crop: undefined,
-        autoQuad: true,
-      };
-      setJob((prev) =>
-        prev
-          ? {
-              ...prev,
-              items: prev.items.map((it) =>
-                it.itemId === activeItem.itemId ? { ...it, recipe: nextRecipe } : it
-              ),
-            }
-          : prev
+      const currentJob = jobRef.current;
+      if (!currentJob || currentJob.items.length === 0) return;
+      const targetJobId = currentJob.jobId;
+      const recipeByItemId = new Map<string, PipelineRecipe>();
+      const nextItems = currentJob.items.map((it) => {
+        const nextRec: PipelineRecipe = {
+          ...it.recipe,
+          aadhaarCutoutOnly: enabled,
+          quad: undefined,
+          crop: undefined,
+          autoQuad: true,
+        };
+        recipeByItemId.set(it.itemId, nextRec);
+        return { ...it, recipe: nextRec };
+      });
+      updateJobForTarget(targetJobId, (prev) => ({
+        ...prev,
+        items: prev.items.map((it) => {
+          const updated = recipeByItemId.get(it.itemId);
+          return updated ? { ...it, recipe: updated } : it;
+        }),
+      }));
+      const primaryRecipe =
+        (activeItem ? recipeByItemId.get(activeItem.itemId) : undefined) ??
+        nextItems[0].recipe;
+      runProcess(
+        nextItems.map((it) => it.itemId),
+        preset,
+        primaryRecipe,
+        { recipeByItemId, jobId: targetJobId }
       );
-      runProcess([activeItem.itemId], preset, nextRecipe);
     },
-    [activeItem, preset, runProcess]
+    [activeItem, preset, runProcess, updateJobForTarget]
   );
 
   const handlePortalExport = useCallback(
@@ -1619,56 +1796,43 @@ const CounterWorkspace: React.FC = () => {
     }
   }, []);
 
+  const openPdfBlobForPrint = useCallback((blob: Blob, fallbackFilename: string) => {
+    const pdfUrl = URL.createObjectURL(blob);
+    const win = window.open(pdfUrl, '_blank');
+    if (!win) {
+      const a = document.createElement('a');
+      a.href = pdfUrl;
+      a.download = fallbackFilename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    }
+    setTimeout(() => URL.revokeObjectURL(pdfUrl), 60_000);
+  }, []);
+
   const handlePrintReceipt = useCallback(async () => {
     const currentJob = jobRef.current;
     if (!currentJob) return;
     setPrintingReceipt(true);
     try {
+      const receiptCopies =
+        preset === 'aadhaar-pan-a4' || preset === 'id-fb-a4' || preset === 'id-fb-4x6'
+          ? 1
+          : sheet.copies;
       const blob = await fetchReceiptBlob(currentJob.jobId, {
         widthMm: receiptWidthMm,
         preset,
-        copies: sheet.copies,
+        copies: receiptCopies,
       });
-      if (printBlobUrlRef.current) {
-        URL.revokeObjectURL(printBlobUrlRef.current);
-      }
-      const receiptUrl = URL.createObjectURL(blob);
-      printBlobUrlRef.current = receiptUrl;
-
-      const iframe = printIframeRef.current;
-      if (iframe) {
-        let settled = false;
-        const finish = () => {
-          if (settled) return;
-          settled = true;
-          setPrintingReceipt(false);
-        };
-        iframe.onload = () => {
-          finish();
-          try {
-            iframe.contentWindow?.focus();
-            iframe.contentWindow?.print();
-          } catch {
-            window.open(receiptUrl, '_blank');
-          }
-        };
-        iframe.onerror = () => {
-          finish();
-          window.open(receiptUrl, '_blank');
-        };
-        setTimeout(finish, 3000);
-        iframe.src = receiptUrl;
-      } else {
-        setPrintingReceipt(false);
-        window.open(receiptUrl, '_blank');
-      }
+      openPdfBlobForPrint(blob, `receipt-${currentJob.jobId.slice(0, 8)}.pdf`);
     } catch (err) {
-      setPrintingReceipt(false);
       showToast(err instanceof Error ? err.message : 'Receipt generation failed');
+    } finally {
+      setPrintingReceipt(false);
     }
-  }, [preset, receiptWidthMm, sheet.copies, showToast]);
+  }, [openPdfBlobForPrint, preset, receiptWidthMm, sheet.copies, showToast]);
 
-  // Print Now (Optional Silent Print Bridge -> fallback to 300 DPI PDF into hidden iframe)
+  // Print Now (Optional Silent Print Bridge -> fallback to 300 DPI PDF in visible print tab)
   const handlePrintNow = useCallback(async () => {
     const currentJob = jobRef.current;
     if (!currentJob || currentJob.items.length === 0) return;
@@ -1684,7 +1848,6 @@ const CounterWorkspace: React.FC = () => {
           activeProfile?.name
         );
         if (silentRes.printed) {
-          setPrinting(false);
           refreshShopData();
           showToast(
             `Sent to ${activeProfile?.name ?? 'printer'} via Silent Print Bridge.`
@@ -1693,51 +1856,29 @@ const CounterWorkspace: React.FC = () => {
         }
         showToast(
           silentRes.reason
-            ? `${silentRes.reason} — opening print dialog.`
-            : 'Silent bridge unavailable — opening print dialog.'
+            ? `${silentRes.reason} — opening print view.`
+            : 'Silent bridge unavailable — opening print view.'
         );
       }
 
       const pdfBlob = await renderSheetBlob(currentJob.jobId, payload);
-      if (printBlobUrlRef.current) {
-        URL.revokeObjectURL(printBlobUrlRef.current);
-      }
-      const pdfUrl = URL.createObjectURL(pdfBlob);
-      printBlobUrlRef.current = pdfUrl;
-
-      const iframe = printIframeRef.current;
-      if (iframe) {
-        let settled = false;
-        const finish = () => {
-          if (settled) return;
-          settled = true;
-          setPrinting(false);
-        };
-        iframe.onload = () => {
-          finish();
-          refreshShopData();
-          try {
-            iframe.contentWindow?.focus();
-            iframe.contentWindow?.print();
-          } catch {
-            window.open(pdfUrl, '_blank');
-          }
-        };
-        iframe.onerror = () => {
-          finish();
-          window.open(pdfUrl, '_blank');
-        };
-        setTimeout(finish, 4000);
-        iframe.src = pdfUrl;
-      } else {
-        setPrinting(false);
-        window.open(pdfUrl, '_blank');
-      }
+      openPdfBlobForPrint(pdfBlob, `docprint-${currentJob.jobId.slice(0, 8)}-${sheet.paper}.pdf`);
+      refreshShopData();
     } catch (err) {
-      setPrinting(false);
       showToast(err instanceof Error ? err.message : 'Print generation failed');
+    } finally {
+      setPrinting(false);
     }
-  }, [activeProfileId, buildSheetPayload, printerProfiles, refreshShopData, showToast, silentPrint]);
+  }, [
+    activeProfileId,
+    buildSheetPayload,
+    openPdfBlobForPrint,
+    printerProfiles,
+    refreshShopData,
+    sheet.paper,
+    showToast,
+    silentPrint,
+  ]);
 
   // Export PDF, Batch PDF, or JPG
   const handleExport = useCallback(
@@ -1770,16 +1911,26 @@ const CounterWorkspace: React.FC = () => {
   // End & Wipe
   const handleEndAndWipe = useCallback(async () => {
     const currentJob = jobRef.current;
+    const targetTabId = activeTabIdRef.current;
     setWiping(true);
-    // Clear active job state first so SSE/polling stops before deleting on server
+    if (currentJob?.items) {
+      for (const it of currentJob.items) {
+        autoProcessedIdsRef.current.delete(it.itemId);
+        autoAdaptedItemIdsRef.current.delete(it.itemId);
+      }
+    }
+    // Clear active job state + tab reference first so SSE/polling stops before deleting on server
     setJob(null);
     setActiveItemId(null);
     setViewMode('edit');
+    setTabs((prev) =>
+      prev.map((t) => (t.id === targetTabId ? { ...t, job: null, activeItemId: null } : t))
+    );
     try {
       if (currentJob?.jobId) {
         await wipeJob(currentJob.jobId);
       }
-      await initNewJob();
+      await initNewJob(targetTabId);
       showToast('Session wiped from cloud — fresh job ready.');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Failed to wipe job');
@@ -1791,6 +1942,8 @@ const CounterWorkspace: React.FC = () => {
   // Keyboard Shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (shopModalOpen || qrModalOpen || (pinRequired && !pinUnlocked)) return;
+
       const target = e.target as HTMLElement | null;
       const isTextInput =
         target &&
@@ -1899,6 +2052,10 @@ const CounterWorkspace: React.FC = () => {
     handleScanWia,
     handleSelectPreset,
     handleUpdateRecipe,
+    pinRequired,
+    pinUnlocked,
+    qrModalOpen,
+    shopModalOpen,
   ]);
 
   const activeIsLowDpi = useMemo(() => {
@@ -1929,13 +2086,6 @@ const CounterWorkspace: React.FC = () => {
           if (files.length > 0) handleFilesAdded(files);
           e.target.value = '';
         }}
-      />
-
-      {/* Hidden Print Iframe */}
-      <iframe
-        ref={printIframeRef}
-        title="DocPrint 300 DPI Print Frame"
-        className="fixed -left-[9999px] top-0 w-1 h-1 opacity-0 pointer-events-none"
       />
 
       {/* Top Header Bar */}
@@ -2004,6 +2154,7 @@ const CounterWorkspace: React.FC = () => {
           aiStatusText={aiStatusText}
           onChangeViewMode={setViewMode}
           onToggleHandles={() => setShowHandles((v) => !v)}
+          onExitSplitCompare={() => setSplitCompare(false)}
           onRefreshSheetPreview={fetchSheetPreview}
           onRunAutoProcess={handleRunAutoProcess}
           onApplyGeometry={handleApplyGeometry}

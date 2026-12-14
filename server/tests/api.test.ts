@@ -327,5 +327,25 @@ describe('DocPrint Studio REST API Integration', () => {
     } finally {
       delete process.env.SHOP_PIN;
     }
+
+    // 6. Thermal Receipt PDF (58mm and 80mm)
+    const r80 = await request(app)
+      .get(`/api/jobs/${jobId}/receipt.pdf?widthMm=80&preset=passport-8up-4x6&copies=2`)
+      .expect(200);
+    expect(r80.headers['content-type']).toContain('application/pdf');
+    expect(r80.headers['cache-control']).toContain('no-store');
+    const r80Buf = Buffer.from(r80.body);
+    expect(r80Buf.subarray(0, 5).toString('ascii')).toBe('%PDF-');
+    const pdf80 = await PDFDocument.load(r80Buf);
+    expect(pdf80.getPageCount()).toBe(1);
+    expect(pdf80.getPage(0).getWidth()).toBeCloseTo((80 / 25.4) * 72, 1);
+
+    const r58 = await request(app)
+      .get(`/api/jobs/${jobId}/receipt.pdf?widthMm=58&preset=doc-clean-a4&copies=3`)
+      .expect(200);
+    const r58Buf = Buffer.from(r58.body);
+    expect(r58Buf.subarray(0, 5).toString('ascii')).toBe('%PDF-');
+    const pdf58 = await PDFDocument.load(r58Buf);
+    expect(pdf58.getPage(0).getWidth()).toBeCloseTo((58 / 25.4) * 72, 1);
   });
 });

@@ -55,6 +55,7 @@ export function getDefaultRecipeForPreset(
     aiEnhance: false,
     aiUpscale: false,
     aiBgReplace: 'none',
+    formalAttire: 'none',
     autoQuad: false,
     autoOrient: true,
     aadhaarCutoutOnly: false,
@@ -1618,6 +1619,124 @@ export async function detectAutoOrientationAndType(
 }
 
 /**
+ * Draws a tailored vector formal-attire SVG (suit+tie, blazer+shirt, or crisp white collar)
+ * anchored cleanly at the shoulders / lower neck below the face/chin.
+ */
+export async function applyFormalAttireOverlay(
+  imageBuffer: Buffer,
+  w: number,
+  h: number,
+  formalAttire: PipelineRecipe['formalAttire'],
+  faceBox?: CropRect,
+): Promise<Buffer> {
+  if (!formalAttire || formalAttire === 'none' || w < 16 || h < 16) {
+    return imageBuffer;
+  }
+
+  const faceCx = faceBox ? (faceBox.x + faceBox.w / 2) * w : 0.5 * w;
+  const chinY = faceBox ? clamp((faceBox.y + faceBox.h) * h, 0.32 * h, 0.85 * h) : 0.65 * h;
+  const anchorY = faceBox ? Math.min(h * 0.84, chinY + 0.03 * h) : 0.65 * h;
+  const faceW = faceBox ? Math.max(w * 0.22, faceBox.w * w) : w * 0.34;
+
+  const cx = clamp(faceCx, w * 0.2, w * 0.8);
+  const neckHalfW = Math.round(clamp(faceW * 0.34, w * 0.08, w * 0.22));
+  const shoulderHalfW = Math.round(clamp(faceW * 1.48, w * 0.36, w * 0.64));
+  const shoulderDrop = Math.round(clamp(h - anchorY, h * 0.16, h * 0.45));
+  const y0 = Math.round(anchorY);
+  const yCollarTop = Math.round(y0 - Math.max(4, shoulderDrop * 0.14));
+  const yShoulderOuter = Math.round(y0 + shoulderDrop * 0.28);
+  const yBottom = h + 6;
+  const vDepth = Math.round(y0 + shoulderDrop * 0.72);
+  const collarTipY = Math.round(y0 + shoulderDrop * 0.26);
+
+  const leftNeck = cx - neckHalfW;
+  const rightNeck = cx + neckHalfW;
+  const leftOuter = cx - shoulderHalfW;
+  const rightOuter = cx + shoulderHalfW;
+  const leftShirtOuter = cx - Math.round(shoulderHalfW * 0.96);
+  const rightShirtOuter = cx + Math.round(shoulderHalfW * 0.96);
+
+  const parts: string[] = [
+    `<defs>
+      <linearGradient id="suitGrad" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#273244" />
+        <stop offset="100%" stop-color="#111827" />
+      </linearGradient>
+      <linearGradient id="blazerGrad" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#1e3a5f" />
+        <stop offset="100%" stop-color="#0f172a" />
+      </linearGradient>
+      <linearGradient id="tieGrad" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#1d3557" />
+        <stop offset="100%" stop-color="#0b1d36" />
+      </linearGradient>
+      <linearGradient id="shirtGrad" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#ffffff" />
+        <stop offset="100%" stop-color="#eef2f6" />
+      </linearGradient>
+    </defs>`,
+  ];
+
+  if (formalAttire === 'white-collar') {
+    parts.push(
+      `<path d="M ${leftNeck} ${yCollarTop} Q ${cx} ${y0 + Math.round(shoulderDrop * 0.22)} ${rightNeck} ${yCollarTop} C ${cx + Math.round(shoulderHalfW * 0.52)} ${y0 + 2}, ${rightShirtOuter} ${y0 + Math.round(shoulderDrop * 0.14)}, ${rightShirtOuter + 8} ${yShoulderOuter} L ${rightShirtOuter + 14} ${yBottom} L ${leftShirtOuter - 14} ${yBottom} L ${leftShirtOuter - 8} ${yShoulderOuter} C ${leftShirtOuter} ${y0 + Math.round(shoulderDrop * 0.14)}, ${cx - Math.round(shoulderHalfW * 0.52)} ${y0 + 2}, ${leftNeck} ${yCollarTop} Z" fill="url(#shirtGrad)" stroke="#cbd5e1" stroke-width="1.5" />`,
+      // Folded left & right shirt collars
+      `<polygon points="${leftNeck},${yCollarTop} ${cx - 2},${y0 + Math.round(shoulderDrop * 0.16)} ${cx - Math.round(neckHalfW * 1.15)},${collarTipY} ${leftNeck - Math.round(neckHalfW * 0.35)},${y0 + 4}" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.4" />`,
+      `<polygon points="${rightNeck},${yCollarTop} ${cx + 2},${y0 + Math.round(shoulderDrop * 0.16)} ${cx + Math.round(neckHalfW * 1.15)},${collarTipY} ${rightNeck + Math.round(neckHalfW * 0.35)},${y0 + 4}" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.4" />`,
+      // Center placket & buttons
+      `<rect x="${cx - Math.max(3, Math.round(neckHalfW * 0.14))}" y="${y0 + Math.round(shoulderDrop * 0.16)}" width="${Math.max(6, Math.round(neckHalfW * 0.28))}" height="${yBottom - y0}" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1" />`,
+      `<circle cx="${cx}" cy="${y0 + Math.round(shoulderDrop * 0.38)}" r="${Math.max(2, Math.round(neckHalfW * 0.08))}" fill="#cbd5e1" />`,
+      `<circle cx="${cx}" cy="${y0 + Math.round(shoulderDrop * 0.68)}" r="${Math.max(2, Math.round(neckHalfW * 0.08))}" fill="#cbd5e1" />`,
+    );
+  } else {
+    const isSuitTie = formalAttire === 'suit-tie';
+    const jacketFill = isSuitTie ? 'url(#suitGrad)' : 'url(#blazerGrad)';
+    const lapelFill = isSuitTie ? '#334155' : '#26466d';
+    const vHalf = Math.round(neckHalfW * 1.05);
+
+    // Inner crisp white shirt V
+    parts.push(
+      `<polygon points="${leftNeck - 4},${yCollarTop} ${rightNeck + 4},${yCollarTop} ${cx + vHalf},${y0 + Math.round(shoulderDrop * 0.28)} ${cx},${vDepth + 12} ${cx - vHalf},${y0 + Math.round(shoulderDrop * 0.28)}" fill="url(#shirtGrad)" stroke="#cbd5e1" stroke-width="1.2" />`,
+    );
+
+    if (isSuitTie) {
+      const knotW = Math.max(8, Math.round(neckHalfW * 0.42));
+      const knotH = Math.max(10, Math.round(shoulderDrop * 0.16));
+      const knotTop = y0 + Math.round(shoulderDrop * 0.06);
+      const bladeW = Math.round(knotW * 1.15);
+      // Tie blade + knot
+      parts.push(
+        `<polygon points="${cx - Math.round(knotW * 0.55)},${knotTop + knotH} ${cx + Math.round(knotW * 0.55)},${knotTop + knotH} ${cx + bladeW},${yBottom} ${cx - bladeW},${yBottom}" fill="url(#tieGrad)" />`,
+        `<polygon points="${cx - knotW},${knotTop} ${cx + knotW},${knotTop} ${cx + Math.round(knotW * 0.62)},${knotTop + knotH} ${cx - Math.round(knotW * 0.62)},${knotTop + knotH}" fill="#172554" stroke="#0f172a" stroke-width="1" />`,
+      );
+    }
+
+    // Crisp shirt collar tips
+    parts.push(
+      `<polygon points="${leftNeck},${yCollarTop} ${cx - 2},${y0 + Math.round(shoulderDrop * 0.15)} ${cx - Math.round(neckHalfW * 1.05)},${collarTipY} ${leftNeck - Math.round(neckHalfW * 0.3)},${y0 + 4}" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.3" />`,
+      `<polygon points="${rightNeck},${yCollarTop} ${cx + 2},${y0 + Math.round(shoulderDrop * 0.15)} ${cx + Math.round(neckHalfW * 1.05)},${collarTipY} ${rightNeck + Math.round(neckHalfW * 0.3)},${y0 + 4}" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.3" />`,
+    );
+
+    // Left & right jacket shoulders/body framing the shirt V
+    const lapelPeakOut = Math.round(neckHalfW * 1.85);
+    const lapelMidY = Math.round(y0 + shoulderDrop * 0.36);
+    parts.push(
+      `<path d="M ${leftNeck - 4} ${yCollarTop} C ${cx - Math.round(shoulderHalfW * 0.56)} ${y0}, ${leftOuter} ${y0 + Math.round(shoulderDrop * 0.12)}, ${leftOuter - 12} ${yShoulderOuter} L ${leftOuter - 20} ${yBottom} L ${cx} ${yBottom} L ${cx} ${vDepth} L ${cx - vHalf} ${y0 + Math.round(shoulderDrop * 0.2)} Z" fill="${jacketFill}" />`,
+      `<path d="M ${rightNeck + 4} ${yCollarTop} C ${cx + Math.round(shoulderHalfW * 0.56)} ${y0}, ${rightOuter} ${y0 + Math.round(shoulderDrop * 0.12)}, ${rightOuter + 12} ${yShoulderOuter} L ${rightOuter + 20} ${yBottom} L ${cx} ${yBottom} L ${cx} ${vDepth} L ${cx + vHalf} ${y0 + Math.round(shoulderDrop * 0.2)} Z" fill="${jacketFill}" />`,
+      // Structured notch lapels
+      `<polygon points="${leftNeck - 4},${yCollarTop} ${cx - lapelPeakOut},${lapelMidY} ${cx - Math.round(lapelPeakOut * 0.72)},${lapelMidY + 8} ${cx},${vDepth} ${cx - vHalf},${y0 + Math.round(shoulderDrop * 0.2)}" fill="${lapelFill}" stroke="#0f172a" stroke-width="1.2" />`,
+      `<polygon points="${rightNeck + 4},${yCollarTop} ${cx + lapelPeakOut},${lapelMidY} ${cx + Math.round(lapelPeakOut * 0.72)},${lapelMidY + 8} ${cx},${vDepth} ${cx + vHalf},${y0 + Math.round(shoulderDrop * 0.2)}" fill="${lapelFill}" stroke="#0f172a" stroke-width="1.2" />`,
+    );
+  }
+
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">${parts.join('')}</svg>`;
+  return sharp(imageBuffer)
+    .composite([{ input: Buffer.from(svg), top: 0, left: 0 }])
+    .png()
+    .toBuffer();
+}
+
+/**
  * Splits a 2-in-1 capture into two separate PNG buffers (`[side1, side2]`).
  */
 export async function splitImageBuffer(
@@ -2035,6 +2154,12 @@ export async function processJobItem(
   const preOverlayMeta = await sharp(buffer).metadata();
   const outW = preOverlayMeta.width ?? item.width;
   const outH = preOverlayMeta.height ?? item.height;
+
+  // 8b. Formal Attire Overlay (for passport/photo workflows)
+  if (recipe.mode === 'photo' && recipe.formalAttire && recipe.formalAttire !== 'none') {
+    buffer = await applyFormalAttireOverlay(buffer, outW, outH, recipe.formalAttire, faceBox);
+    notes.push(`Applied formal attire overlay (${recipe.formalAttire})`);
+  }
 
   // 9. Privacy Redaction Masks & Watermark Stamp (applied to both full-res & proxy)
   if ((recipe.redactions && recipe.redactions.length > 0) || (recipe.watermark && recipe.watermark !== 'none')) {

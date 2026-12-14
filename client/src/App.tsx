@@ -3,6 +3,7 @@ import {
   createJob,
   deleteShopProfile,
   fetchHealth,
+  fetchReceiptBlob,
   fetchShopPricing,
   fetchShopProfiles,
   fetchShopStats,
@@ -46,6 +47,7 @@ import {
 } from './types';
 import { Lock } from 'lucide-react';
 import { TopHeaderBar } from './components/TopHeaderBar';
+import { CustomerQueueBar, CustomerSession } from './components/CustomerQueueBar';
 import { LeftInputTray } from './components/LeftInputTray';
 import { CenterLiveCanvas } from './components/CenterLiveCanvas';
 import { PortalPresetOption, RightInspector } from './components/RightInspector';
@@ -117,7 +119,27 @@ const CounterWorkspace: React.FC = () => {
   const [pinChecking, setPinChecking] = useState<boolean>(false);
   const [portalExporting, setPortalExporting] = useState<boolean>(false);
   const [silentPrint, setSilentPrint] = useState<boolean>(false);
+  const [printingReceipt, setPrintingReceipt] = useState<boolean>(false);
+  const [receiptWidthMm, setReceiptWidthMm] = useState<58 | 80>(80);
   const [scanning, setScanning] = useState<boolean>(false);
+  const [tabs, setTabs] = useState<CustomerSession[]>(() => [
+    {
+      id: 'tab-1',
+      label: 'Customer 1',
+      job: null,
+      ttlRemaining: 1800,
+      activeItemId: null,
+      baseMode: 'doc',
+      preset: 'doc-clean-a4',
+      sheet: getPresetConfig('doc-clean-a4').sheet,
+      aiStatusText: 'Cloud AI Ready',
+      manualModeLocked: false,
+    },
+  ]);
+  const [activeTabId, setActiveTabId] = useState<string>('tab-1');
+  const nextTabCounterRef = useRef<number>(2);
+  const tabsRef = useRef<CustomerSession[]>(tabs);
+  tabsRef.current = tabs;
   const [aiStatusText, setAiStatusText] = useState<string>('Cloud AI Ready');
   const [toast, setToast] = useState<string | null>(null);
   const [wiping, setWiping] = useState<boolean>(false);
@@ -266,13 +288,197 @@ const CounterWorkspace: React.FC = () => {
     [initNewJob, pinInput, refreshShopData]
   );
 
-  // 1-second TTL countdown
+  // Keep active tab snapshot synchronized and tick TTL for all open tabs
+  useEffect(() => {
+    setTabs((prev) =>
+      prev.map((t) =>
+        t.id === activeTabId
+          ? {
+              ...t,
+              job,
+              ttlRemaining,
+              activeItemId,
+              baseMode,
+              preset,
+              sheet,
+              aiStatusText,
+              manualModeLocked: manualModeLockedRef.current,
+            }
+          : t
+      )
+    );
+  }, [activeTabId, activeItemId, aiStatusText, baseMode, job, preset, sheet, ttlRemaining]);
+
+  // 1-second TTL countdown across active & background tabs
   useEffect(() => {
     const timer = setInterval(() => {
       setTtlRemaining((prev) => (prev > 0 ? prev - 1 : 0));
+      setTabs((prev) =>
+        prev.map((t) =>
+          t.id === activeTabId
+            ? t
+            : { ...t, ttlRemaining: t.ttlRemaining > 0 ? t.ttlRemaining - 1 : 0 }
+        )
+      );
     }, 1000);
     return () => clearInterval(timer);
-  }, []);
+  }, [activeTabId]);
+
+  const handleSelectTab = useCallback(
+    (tabId: string) => {
+      if (tabId === activeTabId) return;
+      const target = tabsRef.current.find((t) => t.id === tabId);
+      if (!target) return;
+
+      // Save current active tab synchronously before switching
+      setTabs((prev) =>
+        prev.map((t) =>
+          t.id === activeTabId
+            ? {
+                ...t,
+                job: jobRef.current,
+                ttlRemaining,
+                activeItemId,
+                baseMode,
+                preset,
+                sheet,
+                aiStatusText,
+                manualModeLocked: manualModeLockedRef.current,
+              }
+            : t
+        )
+      );
+
+      setActiveTabId(tabId);
+      setJob(target.job);
+      setTtlRemaining(target.ttlRemaining);
+      setActiveItemId(target.activeItemId);
+      setBaseMode(target.baseMode);
+      setPreset(target.preset);
+      setSheet(target.sheet);
+      setAiStatusText(target.aiStatusText);
+      manualModeLockedRef.current = target.manualModeLocked;
+      setShowHandles(false);
+      setViewMode('edit');
+      setSplitCompare(false);
+      if (sheetPreviewUrlRef.current) {
+        URL.revokeObjectURL(sheetPreviewUrlRef.current);
+        sheetPreviewUrlRef.current = null;
+      }
+      setSheetPreviewUrl(null);
+    },
+    [activeItemId, activeTabId, aiStatusText, baseMode, preset, sheet, ttlRemaining]
+  );
+
+  const handleNewTab = useCallback(async () => {
+    if (tabsRef.current.length >= 5) {
+      showToast('Maximum 5 concurrent customer tabs open.');
+      return;
+    }
+    const num = nextTabCounterRef.current++;
+    const newId = `tab-${num}`;
+    const defaultSheet = getPresetConfig('doc-clean-a4').sheet;
+
+    // Save current active tab snapshot
+    setTabs((prev) => [
+      ...prev.map((t) =>
+        t.id === activeTabId
+          ? {
+              ...t,
+              job: jobRef.current,
+              ttlRemaining,
+              activeItemId,
+              baseMode,
+              preset,
+              sheet,
+              aiStatusText,
+              manualModeLocked: manualModeLockedRef.current,
+            }
+          : t
+      ),
+      {
+        id: newId,
+        label: `Customer ${num}`,
+        job: null,
+        ttlRemaining: 1800,
+        activeItemId: null,
+        baseMode: 'doc',
+        preset: 'doc-clean-a4',
+        sheet: defaultSheet,
+        aiStatusText: 'Cloud AI Ready',
+        manualModeLocked: false,
+      },
+    ]);
+
+    setActiveTabId(newId);
+    setJob(null);
+    setTtlRemaining(1800);
+    setActiveItemId(null);
+    setBaseMode('doc');
+    setPreset('doc-clean-a4');
+    setSheet(defaultSheet);
+    setAiStatusText('Cloud AI Ready');
+    manualModeLockedRef.current = false;
+    setShowHandles(false);
+    setViewMode('edit');
+    setSplitCompare(false);
+    setSheetPreviewUrl(null);
+
+    try {
+      const created = await createJob();
+      setTabs((prev) =>
+        prev.map((t) =>
+          t.id === newId
+            ? {
+                ...t,
+                job: created,
+                ttlRemaining: created.ttlSecondsRemaining ?? created.ttlSeconds ?? 1800,
+              }
+            : t
+        )
+      );
+      setActiveTabId((curr) => {
+        if (curr === newId) {
+          setJob(created);
+          setTtlRemaining(created.ttlSecondsRemaining ?? created.ttlSeconds ?? 1800);
+        }
+        return curr;
+      });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to create customer job');
+    }
+  }, [activeItemId, activeTabId, aiStatusText, baseMode, preset, sheet, showToast, ttlRemaining]);
+
+  const handleCloseTab = useCallback(
+    async (tabId: string) => {
+      if (tabsRef.current.length <= 1) return;
+      const closing = tabsRef.current.find((t) => t.id === tabId);
+      const remaining = tabsRef.current.filter((t) => t.id !== tabId);
+      setTabs(remaining);
+
+      if (closing?.job?.jobId) {
+        wipeJob(closing.job.jobId).catch(() => undefined);
+      }
+
+      if (tabId === activeTabId && remaining[0]) {
+        const next = remaining[0];
+        setActiveTabId(next.id);
+        setJob(next.job);
+        setTtlRemaining(next.ttlRemaining);
+        setActiveItemId(next.activeItemId);
+        setBaseMode(next.baseMode);
+        setPreset(next.preset);
+        setSheet(next.sheet);
+        setAiStatusText(next.aiStatusText);
+        manualModeLockedRef.current = next.manualModeLocked;
+        setShowHandles(false);
+        setViewMode('edit');
+        setSplitCompare(false);
+        setSheetPreviewUrl(null);
+      }
+    },
+    [activeTabId]
+  );
 
   const runProcess = useCallback(
     async (
@@ -1413,6 +1619,55 @@ const CounterWorkspace: React.FC = () => {
     }
   }, []);
 
+  const handlePrintReceipt = useCallback(async () => {
+    const currentJob = jobRef.current;
+    if (!currentJob) return;
+    setPrintingReceipt(true);
+    try {
+      const blob = await fetchReceiptBlob(currentJob.jobId, {
+        widthMm: receiptWidthMm,
+        preset,
+        copies: sheet.copies,
+      });
+      if (printBlobUrlRef.current) {
+        URL.revokeObjectURL(printBlobUrlRef.current);
+      }
+      const receiptUrl = URL.createObjectURL(blob);
+      printBlobUrlRef.current = receiptUrl;
+
+      const iframe = printIframeRef.current;
+      if (iframe) {
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          setPrintingReceipt(false);
+        };
+        iframe.onload = () => {
+          finish();
+          try {
+            iframe.contentWindow?.focus();
+            iframe.contentWindow?.print();
+          } catch {
+            window.open(receiptUrl, '_blank');
+          }
+        };
+        iframe.onerror = () => {
+          finish();
+          window.open(receiptUrl, '_blank');
+        };
+        setTimeout(finish, 3000);
+        iframe.src = receiptUrl;
+      } else {
+        setPrintingReceipt(false);
+        window.open(receiptUrl, '_blank');
+      }
+    } catch (err) {
+      setPrintingReceipt(false);
+      showToast(err instanceof Error ? err.message : 'Receipt generation failed');
+    }
+  }, [preset, receiptWidthMm, sheet.copies, showToast]);
+
   // Print Now (Optional Silent Print Bridge -> fallback to 300 DPI PDF into hidden iframe)
   const handlePrintNow = useCallback(async () => {
     const currentJob = jobRef.current;
@@ -1707,6 +1962,15 @@ const CounterWorkspace: React.FC = () => {
         wiping={wiping}
       />
 
+      {/* Multi-Tab Customer Queue Strip */}
+      <CustomerQueueBar
+        tabs={tabs}
+        activeTabId={activeTabId}
+        onSelectTab={handleSelectTab}
+        onNewTab={handleNewTab}
+        onCloseTab={handleCloseTab}
+      />
+
       {/* Main 3-Column Workspace */}
       <div className="flex-1 min-h-0 flex overflow-hidden">
         <LeftInputTray
@@ -1772,17 +2036,21 @@ const CounterWorkspace: React.FC = () => {
         sheet={sheet}
         preset={preset}
         hasItems={(job?.items.length ?? 0) > 0}
+        hasJob={Boolean(job?.jobId)}
         itemCount={job?.items.length ?? 0}
         profiles={printerProfiles}
         activeProfileId={activeProfileId}
         silentPrint={silentPrint}
         printing={printing}
+        printingReceipt={printingReceipt}
+        receiptWidthMm={receiptWidthMm}
         exporting={exporting}
         onToggleSilentPrint={setSilentPrint}
         onSelectProfile={handleSelectProfile}
         onExportJpg={() => handleExport('jpeg')}
         onExportPdf={() => handleExport('pdf')}
         onExportBatchPdf={() => handleExport('batch-pdf')}
+        onPrintReceipt={handlePrintReceipt}
         onPrintNow={handlePrintNow}
       />
 
@@ -1798,6 +2066,8 @@ const CounterWorkspace: React.FC = () => {
           pricing={shopPricing}
           profiles={printerProfiles}
           activeProfileId={activeProfileId}
+          receiptWidthMm={receiptWidthMm}
+          onChangeReceiptWidth={setReceiptWidthMm}
           onSelectProfile={handleSelectProfile}
           onSaveProfile={handleSaveProfile}
           onDeleteProfile={handleDeleteProfile}

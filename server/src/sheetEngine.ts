@@ -8,6 +8,7 @@ import {
   type PaperSize,
   type PresetId,
   type RenderSheetRequestInput,
+  type ShopPricing,
 } from './types.js';
 
 export const MM_PER_INCH = 25.4;
@@ -1311,6 +1312,142 @@ export async function generateCalibrationSheetPdf(paper: 'A4' | 'Letter' = 'A4')
     font: boldFont,
     color: ink,
   });
+
+  const bytes = await pdfDoc.save();
+  return Buffer.from(bytes);
+}
+
+const RECEIPT_PRESET_DETAILS = (
+  preset: PresetId,
+  pricing: ShopPricing,
+): { label: string; unitPrice: number } => {
+  switch (preset) {
+    case 'doc-clean-a4':
+      return { label: 'Document Clean A4', unitPrice: pricing.docClean };
+    case 'doc-color-a4':
+      return { label: 'Document Color A4', unitPrice: pricing.docColor };
+    case 'id-fb-a4':
+      return { label: 'ID Card F+B (A4)', unitPrice: pricing.idCard };
+    case 'id-fb-4x6':
+      return { label: 'ID Card F+B (4x6)', unitPrice: pricing.idCard };
+    case 'aadhaar-pan-a4':
+      return { label: 'Aadhaar + PAN (A4)', unitPrice: pricing.aadhaarPan };
+    case 'passport-8up-4x6':
+      return { label: 'Passport 8-Up (4x6)', unitPrice: pricing.passport8up };
+    case 'passport-bg-4x6':
+      return { label: 'Passport Studio (4x6)', unitPrice: pricing.passport8up };
+    case 'photo-4x6':
+      return { label: 'Photo 4x6 Print', unitPrice: pricing.photo4x6 };
+    case 'custom':
+    default:
+      return { label: 'Custom Print Sheet', unitPrice: pricing.docColor };
+  }
+};
+
+/**
+ * Generates an exact 58mm or 80mm thermal shop receipt PDF (pure ASCII / WinAnsi safe).
+ */
+export async function generateThermalReceiptPdf(opts: {
+  jobId: string;
+  widthMm: 58 | 80;
+  preset: PresetId;
+  copies: number;
+  pricing: ShopPricing;
+}): Promise<Buffer> {
+  const widthMm = opts.widthMm === 58 ? 58 : 80;
+  const heightMm = 110;
+  const widthPt = mmToPt(widthMm);
+  const heightPt = mmToPt(heightMm);
+  const marginX = mmToPt(widthMm === 58 ? 4 : 5);
+  const usableW = widthPt - marginX * 2;
+
+  const pdfDoc = await PDFDocument.create();
+  const page = pdfDoc.addPage([widthPt, heightPt]);
+  const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
+  const bold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
+
+  const ink = rgb(0.08, 0.1, 0.14);
+  const muted = rgb(0.38, 0.43, 0.5);
+
+  const rawCurrency = (opts.pricing.currency || 'Rs.').trim();
+  const currency = /[^\x20-\x7E]/.test(rawCurrency) ? 'Rs.' : rawCurrency;
+
+  const { label, unitPrice } = RECEIPT_PRESET_DETAILS(opts.preset, opts.pricing);
+  const copies = Math.max(1, Math.min(20, Math.round(opts.copies)));
+  const total = unitPrice * copies;
+
+  let curY = heightPt - mmToPt(8);
+
+  const drawCentered = (text: string, size: number, f = bold, color = ink) => {
+    const tw = f.widthOfTextAtSize(text, size);
+    page.drawText(text, {
+      x: Math.max(marginX, (widthPt - tw) / 2),
+      y: curY,
+      size,
+      font: f,
+      color,
+    });
+    curY -= size + 5;
+  };
+
+  const drawRow = (left: string, right: string, size = 8.5, f = font, color = ink) => {
+    page.drawText(left, { x: marginX, y: curY, size, font: f, color });
+    if (right) {
+      const rw = f.widthOfTextAtSize(right, size);
+      page.drawText(right, {
+        x: Math.max(marginX, widthPt - marginX - rw),
+        y: curY,
+        size,
+        font: f,
+        color,
+      });
+    }
+    curY -= size + 6;
+  };
+
+  const drawRule = () => {
+    curY -= 2;
+    page.drawLine({
+      start: { x: marginX, y: curY },
+      end: { x: widthPt - marginX, y: curY },
+      thickness: 0.6,
+      dashArray: [2, 2],
+      color: muted,
+    });
+    curY -= 10;
+  };
+
+  const titleSize = widthMm === 58 ? 11 : 12.5;
+  const bodySize = widthMm === 58 ? 7.5 : 8.5;
+
+  drawCentered('DocPrint Studio', titleSize, bold, ink);
+  drawCentered('PRINT & DOCUMENT COUNTER', bodySize - 1, font, muted);
+  drawRule();
+
+  const now = new Date();
+  const stamp = `${now.toISOString().slice(0, 10)} ${now.toISOString().slice(11, 16)}`;
+  drawRow('Date:', stamp, bodySize, font, muted);
+  drawRow('Token:', `#${opts.jobId.slice(0, 14)}`, bodySize, bold, ink);
+  drawRule();
+
+  drawRow('Service', 'Amount', bodySize, bold, muted);
+  drawRow(label, `${currency} ${total.toFixed(2)}`, bodySize, bold, ink);
+  drawRow(`Qty ${copies} x ${currency} ${unitPrice.toFixed(2)}`, '', bodySize - 0.5, font, muted);
+
+  curY -= 4;
+  page.drawLine({
+    start: { x: marginX, y: curY + 4 },
+    end: { x: marginX + usableW, y: curY + 4 },
+    thickness: 0.9,
+    color: ink,
+  });
+  curY -= 8;
+
+  drawRow('TOTAL', `${currency} ${total.toFixed(2)}`, bodySize + 2, bold, ink);
+  drawRule();
+
+  drawCentered('Customer files auto-wiped', bodySize, font, muted);
+  drawCentered('Thank you for visiting!', bodySize - 0.5, font, muted);
 
   const bytes = await pdfDoc.save();
   return Buffer.from(bytes);

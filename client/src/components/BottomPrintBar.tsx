@@ -1,22 +1,26 @@
 import React from 'react';
-import { Download, FileDown, Files, Loader2, Printer, ShieldCheck } from 'lucide-react';
+import { Download, FileDown, Files, Loader2, Printer, ReceiptText, ShieldCheck } from 'lucide-react';
 import { PresetId, PrinterProfile, SheetConfig } from '../types';
 
 interface BottomPrintBarProps {
   sheet: SheetConfig;
   preset: PresetId;
   hasItems: boolean;
+  hasJob: boolean;
   itemCount: number;
   profiles: PrinterProfile[];
   activeProfileId: string | null;
   silentPrint: boolean;
   printing: boolean;
+  printingReceipt: boolean;
+  receiptWidthMm: 58 | 80;
   exporting: 'pdf' | 'jpeg' | 'batch-pdf' | null;
   onToggleSilentPrint: (enabled: boolean) => void;
   onSelectProfile: (profileId: string) => void;
   onExportJpg: () => void;
   onExportPdf: () => void;
   onExportBatchPdf: () => void;
+  onPrintReceipt: () => void;
   onPrintNow: () => void;
 }
 
@@ -24,17 +28,21 @@ export const BottomPrintBar: React.FC<BottomPrintBarProps> = ({
   sheet,
   preset,
   hasItems,
+  hasJob,
   itemCount,
   profiles,
   activeProfileId,
   silentPrint,
   printing,
+  printingReceipt,
+  receiptWidthMm,
   exporting,
   onToggleSilentPrint,
   onSelectProfile,
   onExportJpg,
   onExportPdf,
   onExportBatchPdf,
+  onPrintReceipt,
   onPrintNow,
 }) => {
   const copySummary =
@@ -136,6 +144,21 @@ export const BottomPrintBar: React.FC<BottomPrintBarProps> = ({
             <FileDown className="w-3.5 h-3.5 text-[#475569]" />
           )}
           <span>Export PDF</span>
+        </button>
+
+        <button
+          type="button"
+          disabled={!hasJob || printingReceipt}
+          onClick={onPrintReceipt}
+          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-md bg-[#F8FAFC] hover:bg-[#F1F5F9] text-[#0F172A] border border-[#E2E8F0] transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
+          title={`Generate ${receiptWidthMm}mm Thermal Counter Receipt PDF`}
+        >
+          {printingReceipt ? (
+            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+          ) : (
+            <ReceiptText className="w-3.5 h-3.5 text-[#475569]" />
+          )}
+          <span>Receipt</span>
         </button>
 
         <label

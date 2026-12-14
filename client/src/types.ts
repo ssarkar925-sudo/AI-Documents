@@ -28,6 +28,8 @@ export type PageLayoutMode =
 
 export type WatermarkMode = 'none' | 'copy-only' | 'self-attested' | 'draft';
 
+export type FormalAttire = 'none' | 'suit-tie' | 'blazer-shirt' | 'white-collar';
+
 export type SlotType = 'front' | 'back';
 
 export type DpiStatus = 'ok' | 'warn' | 'low';
@@ -69,6 +71,7 @@ export interface PipelineRecipe {
   watermark?: WatermarkMode;
   redactions?: CropRect[];
   aadhaarCutoutOnly?: boolean;
+  formalAttire?: FormalAttire;
 }
 
 export interface SheetConfig {

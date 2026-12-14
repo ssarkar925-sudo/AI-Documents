@@ -14,11 +14,16 @@ import {
   splitImageBuffer,
 } from './imageProcessor.js';
 import { JobManager, SERVER_ROOT } from './jobManager.js';
-import { generateCalibrationSheetPdf, renderSheetOutput } from './sheetEngine.js';
+import {
+  generateCalibrationSheetPdf,
+  generateThermalReceiptPdf,
+  renderSheetOutput,
+} from './sheetEngine.js';
 import { ShopStore } from './shopStore.js';
 import {
   HttpError,
   PortalExportSchema,
+  PresetIdSchema,
   PrinterProfileSchema,
   ProcessRequestSchema,
   RenderSheetRequestSchema,
@@ -920,6 +925,49 @@ export function createApp(options: CreateAppOptions = {}) {
       res.setHeader('Cache-Control', 'no-store');
       res.setHeader('Content-Type', 'application/pdf');
       res.setHeader('Content-Disposition', `inline; filename="docprint-calibration-${paper}.pdf"`);
+      res.send(pdfBuf);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Thermal Receipt PDF (58mm or 80mm roll width)
+  app.get('/api/jobs/:jobId/receipt.pdf', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const jobId = param(req.params.jobId);
+      const job = jobManager.getPublicJob(jobId);
+      if (!job) {
+        res.status(404).json({ error: 'Job not found or expired' });
+        return;
+      }
+
+      const widthMm: 58 | 80 = req.query.widthMm === '58' ? 58 : 80;
+      const parsedPreset = PresetIdSchema.safeParse(req.query.preset ?? 'doc-clean-a4');
+      if (!parsedPreset.success) {
+        res.status(400).json({ error: 'Invalid receipt preset' });
+        return;
+      }
+
+      const rawCopies = Number(req.query.copies ?? 1);
+      const copies = Number.isFinite(rawCopies)
+        ? Math.max(1, Math.min(20, Math.round(rawCopies)))
+        : 1;
+
+      const pricing = await shopStore.getPricing();
+      const pdfBuf = await generateThermalReceiptPdf({
+        jobId,
+        widthMm,
+        preset: parsedPreset.data,
+        copies,
+        pricing,
+      });
+
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader(
+        'Content-Disposition',
+        `inline; filename="docprint-receipt-${jobId}-${widthMm}mm.pdf"`,
+      );
       res.send(pdfBuf);
     } catch (err) {
       next(err);

@@ -474,6 +474,31 @@ export async function updateShopPricing(pricing: ShopPricing): Promise<ShopPrici
   return data.pricing ?? data;
 }
 
+export function getReceiptPdfUrl(
+  jobId: string,
+  opts: { widthMm: 58 | 80; preset: PresetId; copies?: number }
+): string {
+  const qs = new URLSearchParams({
+    widthMm: String(opts.widthMm),
+    preset: opts.preset,
+    copies: String(opts.copies ?? 1),
+  });
+  return `/api/jobs/${encodeURIComponent(jobId)}/receipt.pdf?${qs.toString()}`;
+}
+
+export async function fetchReceiptBlob(
+  jobId: string,
+  opts: { widthMm: 58 | 80; preset: PresetId; copies?: number }
+): Promise<Blob> {
+  const url = getReceiptPdfUrl(jobId, opts);
+  const res = await apiFetch(url);
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(errText || `Failed to generate receipt (${res.status})`);
+  }
+  return res.blob();
+}
+
 export async function printSilent(
   jobId: string,
   sheetPayload: RenderSheetPayload,

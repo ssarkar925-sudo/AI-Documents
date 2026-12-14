@@ -59,6 +59,7 @@ describe('DocPrint Studio Presets & DPI Math', () => {
     expect(doc.watermark).toBe('none');
     expect(doc.redactions).toEqual([]);
     expect(doc.aadhaarCutoutOnly).toBe(false);
+    expect(doc.formalAttire).toBe('none');
     expect(doc.aiEnhance).toBe(true);
 
     const cfg = getPresetConfig('doc-clean-a4');

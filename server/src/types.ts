@@ -44,6 +44,9 @@ export const CropRectSchema = z
   });
 export type CropRect = z.infer<typeof CropRectSchema>;
 
+export const FormalAttireSchema = z.enum(['none', 'suit-tie', 'blazer-shirt', 'white-collar']);
+export type FormalAttire = z.infer<typeof FormalAttireSchema>;
+
 export const PipelineRecipeSchema = z.object({
   mode: z.enum(['doc', 'photo', 'id']).default('doc'),
   quad: z.tuple([PointSchema, PointSchema, PointSchema, PointSchema]).optional(),
@@ -62,6 +65,7 @@ export const PipelineRecipeSchema = z.object({
   aiEnhance: z.boolean().optional().default(false),
   aiUpscale: z.boolean().optional().default(false),
   aiBgReplace: z.enum(['none', 'white', 'light-gray', 'passport-blue']).optional().default('none'),
+  formalAttire: FormalAttireSchema.optional().default('none'),
   autoQuad: z.boolean().optional().default(false),
   autoOrient: z.boolean().optional().default(true),
   aadhaarCutoutOnly: z.boolean().optional().default(false),

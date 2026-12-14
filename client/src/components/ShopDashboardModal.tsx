@@ -7,6 +7,8 @@ interface ShopDashboardModalProps {
   pricing: ShopPricing;
   profiles: PrinterProfile[];
   activeProfileId: string | null;
+  receiptWidthMm: 58 | 80;
+  onChangeReceiptWidth: (w: 58 | 80) => void;
   onSelectProfile: (profileId: string) => void;
   onSaveProfile: (profile: Omit<PrinterProfile, 'id'>) => Promise<void>;
   onDeleteProfile: (id: string) => Promise<void>;
@@ -20,6 +22,8 @@ export const ShopDashboardModal: React.FC<ShopDashboardModalProps> = ({
   pricing,
   profiles,
   activeProfileId,
+  receiptWidthMm,
+  onChangeReceiptWidth,
   onSelectProfile,
   onSaveProfile,
   onDeleteProfile,
@@ -214,6 +218,27 @@ export const ShopDashboardModal: React.FC<ShopDashboardModalProps> = ({
                   />
                 </div>
               ))}
+            </div>
+            <div className="flex items-center justify-between pt-1">
+              <span className="text-[11px] font-medium text-[#475569]">
+                Thermal Receipt Paper Width
+              </span>
+              <div className="inline-flex rounded-md border border-[#E2E8F0] bg-[#FFFFFF] p-0.5">
+                {([80, 58] as const).map((w) => (
+                  <button
+                    key={w}
+                    type="button"
+                    onClick={() => onChangeReceiptWidth(w)}
+                    className={`px-2.5 py-0.5 rounded text-[11px] font-semibold transition-colors ${
+                      receiptWidthMm === w
+                        ? 'bg-[#2563EB] text-white'
+                        : 'text-[#475569] hover:text-[#0F172A]'
+                    }`}
+                  >
+                    {w} mm
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
 

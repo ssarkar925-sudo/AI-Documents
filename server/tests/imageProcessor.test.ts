@@ -4,6 +4,7 @@ import path from 'node:path';
 import sharp from 'sharp';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  applyFormalAttireOverlay,
   detectAutoOrientationAndType,
   detectDocumentQuad,
   detectPhotoInBlankScan,
@@ -673,5 +674,68 @@ describe('ImageProcessor (Cloud AI / CV Pipeline)', () => {
     expect(exported.quality).toBeGreaterThanOrEqual(15);
     const meta = await sharp(exported.buffer).metadata();
     expect(meta.format).toBe('jpeg');
+  });
+
+  it('applies vector formal attire overlays (suit-tie, blazer-shirt, white-collar) cleanly in photo mode', async () => {
+    const portraitBuf = await sharp({
+      create: { width: 300, height: 380, channels: 3, background: { r: 220, g: 205, b: 190 } },
+    })
+      .png()
+      .toBuffer();
+
+    const jobView = await manager.createJob();
+    const item = await manager.addFileToJob(jobView.jobId, {
+      buffer: portraitBuf,
+      filename: 'portrait.png',
+      mimeType: 'image/png',
+    });
+    const job = manager.getJob(jobView.jobId)!;
+
+    for (const style of ['suit-tie', 'blazer-shirt', 'white-collar'] as const) {
+      const proc = await processJobItem(job, item, 'passport-8up-4x6', {
+        mode: 'photo',
+        formalAttire: style,
+        aiEnhance: false,
+      });
+      expect(proc.result.width).toBe(300);
+      expect(proc.result.height).toBe(380);
+      expect(proc.result.aiNotes.join(' ')).toContain(`(${style})`);
+
+      // Verify proxy and full-res both received shoulder/collar pixels (differs from original uniform beige)
+      const { data: proxyPixels } = await sharp(item.processedProxyPath!)
+        .removeAlpha()
+        .raw()
+        .toBuffer({ resolveWithObject: true });
+      const shoulderPixelIdx = (Math.round(380 * 0.85) * 300 + 80) * 3;
+      const r = proxyPixels[shoulderPixelIdx];
+      const g = proxyPixels[shoulderPixelIdx + 1];
+      const b = proxyPixels[shoulderPixelIdx + 2];
+      if (style === 'white-collar') {
+        expect(r).toBeGreaterThan(230);
+        expect(b).toBeGreaterThan(230);
+      } else {
+        expect(r).toBeLessThan(80);
+        expect(g).toBeLessThan(90);
+      }
+    }
+
+    // Direct helper test with custom faceBox anchor
+    const directOut = await applyFormalAttireOverlay(portraitBuf, 300, 380, 'suit-tie', {
+      x: 0.32,
+      y: 0.15,
+      w: 0.36,
+      h: 0.42,
+    });
+    const directMeta = await sharp(directOut).metadata();
+    expect(directMeta.width).toBe(300);
+    expect(directMeta.height).toBe(380);
+
+    // Ignored in doc mode
+    const docRes = await processJobItem(job, item, 'doc-color-a4', {
+      mode: 'doc',
+      formalAttire: 'suit-tie',
+      autoQuad: false,
+    });
+    expect(docRes.result.aiNotes.join(' ')).not.toContain('formal attire');
   });
 });

@@ -122,6 +122,7 @@ export function createDefaultRecipe(mode: BaseMode = 'doc'): PipelineRecipe {
     watermark: 'none',
     redactions: [],
     aadhaarCutoutOnly: false,
+    formalAttire: 'none',
   };
 }
 

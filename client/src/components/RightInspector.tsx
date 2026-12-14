@@ -3,6 +3,7 @@ import { AlertCircle, ArrowUpDown, Check, CreditCard, FileDown, Loader2, RotateC
 import {
   AiBgReplace,
   DocOutputMode,
+  FormalAttire,
   PageLayoutMode,
   PaperSize,
   PassportSize,
@@ -205,6 +206,39 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                       }`}
                     >
                       {bg.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* 1-Click Formal Attire Quick Pills */}
+            <div className="mt-2 pt-2 border-t border-[#E2E8F0]">
+              <span className="block text-[10px] font-semibold text-[#475569] mb-1">
+                Formal Attire
+              </span>
+              <div className="grid grid-cols-4 gap-1">
+                {(
+                  [
+                    { id: 'none', label: 'Original' },
+                    { id: 'suit-tie', label: 'Suit & Tie' },
+                    { id: 'blazer-shirt', label: 'Blazer' },
+                    { id: 'white-collar', label: 'Collar' },
+                  ] as Array<{ id: FormalAttire; label: string }>
+                ).map((att) => {
+                  const active = (recipe.formalAttire ?? 'none') === att.id;
+                  return (
+                    <button
+                      key={att.id}
+                      type="button"
+                      onClick={() => onUpdateRecipe({ formalAttire: att.id }, true)}
+                      className={`py-1 px-0.5 rounded text-[10px] font-semibold border transition-colors ${
+                        active
+                          ? 'bg-[#2563EB] text-white border-[#2563EB]'
+                          : 'bg-[#FFFFFF] text-[#475569] border-[#E2E8F0] hover:bg-[#F1F5F9]'
+                      }`}
+                    >
+                      {att.label}
                     </button>
                   );
                 })}

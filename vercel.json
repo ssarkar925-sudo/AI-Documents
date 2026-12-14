@@ -1,0 +1,24 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "vite",
+  "installCommand": "npm run vercel:install",
+  "buildCommand": "npm --prefix server run build && npm --prefix client run build",
+  "outputDirectory": "client/dist",
+  "functions": {
+    "api/index.mjs": {
+      "includeFiles": "server/dist/**",
+      "excludeFiles": "**/{@imgly,onnxruntime-node}/**",
+      "maxDuration": 60
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/api/(.*)",
+      "destination": "/api/index.mjs"
+    },
+    {
+      "source": "/((?!api/|assets/|favicon\\.ico).*)",
+      "destination": "/index.html"
+    }
+  ]
+}

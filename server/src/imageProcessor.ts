@@ -1179,7 +1179,13 @@ async function applyPortraitBgReplacement(
   // Studio-quality neural portrait background removal in production (when image >= 260px)
   if (!process.env.VITEST && w >= 260) {
     try {
-      const { removeBackground } = await import('@imgly/background-removal-node');
+      const optionalBgModule = '@imgly/background-removal-node';
+      const { removeBackground } = (await import(optionalBgModule)) as {
+        removeBackground: (
+          input: Blob,
+          options?: { model?: string; output?: { format?: string } },
+        ) => Promise<Blob>;
+      };
       const inputBlob = new Blob([new Uint8Array(imageBuffer)], { type: 'image/png' });
       const fgBlob = await removeBackground(inputBlob, {
         model: 'small',

@@ -253,7 +253,7 @@ export function createApp(options: CreateAppOptions = {}) {
   });
 
   // Optional SHOP_PIN protection for counter & shop endpoints
-  const requireShopPin = (req: Request, res: Response, next: NextFunction) => {
+  const requireShopPin = async (req: Request, res: Response, next: NextFunction) => {
     const configuredPin = process.env.SHOP_PIN?.trim() || '';
     if (!configuredPin) {
       next();
@@ -281,7 +281,7 @@ export function createApp(options: CreateAppOptions = {}) {
         (typeof req.query.token === 'string' && req.query.token.trim()) ||
         (req.method === 'POST' && typeof req.body?.token === 'string' && req.body.token.trim()) ||
         '';
-      if (token && jobManager.verifyUploadToken(jobId, token)) {
+      if (token && (await jobManager.verifyUploadTokenAsync(jobId, token))) {
         next();
         return;
       }
@@ -290,8 +290,8 @@ export function createApp(options: CreateAppOptions = {}) {
     res.status(401).json({ error: 'Shop PIN required or invalid' });
   };
 
-  app.use('/api/jobs', requireShopPin);
-  app.use('/api/shop', requireShopPin);
+  app.use('/api/jobs', (req, res, next) => void requireShopPin(req, res, next).catch(next));
+  app.use('/api/shop', (req, res, next) => void requireShopPin(req, res, next).catch(next));
 
   // Create ephemeral job
   app.post('/api/jobs', async (req: Request, res: Response, next: NextFunction) => {
@@ -328,14 +328,18 @@ export function createApp(options: CreateAppOptions = {}) {
   });
 
   // Get job metadata + items + remaining TTL
-  app.get('/api/jobs/:jobId', (req: Request, res: Response) => {
-    const job = jobManager.getPublicJob(param(req.params.jobId));
-    if (!job) {
-      res.status(404).json({ error: 'Job not found or expired' });
-      return;
+  app.get('/api/jobs/:jobId', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const job = await jobManager.ensurePublicJob(param(req.params.jobId));
+      if (!job) {
+        res.status(404).json({ error: 'Job not found or expired' });
+        return;
+      }
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(job);
+    } catch (err) {
+      next(err);
     }
-    res.setHeader('Cache-Control', 'no-store');
-    res.json(job);
   });
 
   // End & Wipe job immediately
@@ -350,9 +354,10 @@ export function createApp(options: CreateAppOptions = {}) {
   });
 
   // SSE stream for live updates (QR uploads, processing updates)
-  app.get('/api/jobs/:jobId/events', (req: Request, res: Response) => {
-    const jobId = param(req.params.jobId);
-    const job = jobManager.getPublicJob(jobId);
+  app.get('/api/jobs/:jobId/events', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const jobId = param(req.params.jobId);
+      const job = await jobManager.ensurePublicJob(jobId);
     if (!job) {
       res.status(404).json({ error: 'Job not found or expired' });
       return;
@@ -378,6 +383,9 @@ export function createApp(options: CreateAppOptions = {}) {
       clearInterval(heartbeat);
       unregister();
     });
+    } catch (err) {
+      next(err);
+    }
   });
 
   // Upload files (multipart 'files'/'file') or JSON { dataUrl, filename, slot, token }
@@ -390,7 +398,7 @@ export function createApp(options: CreateAppOptions = {}) {
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const jobId = param(req.params.jobId);
-        const job = jobManager.getJob(jobId);
+        const job = await jobManager.ensureJob(jobId);
         if (!job) {
           res.status(404).json({ error: 'Job not found or expired' });
           return;
@@ -400,7 +408,7 @@ export function createApp(options: CreateAppOptions = {}) {
           (typeof req.query.token === 'string' ? req.query.token : undefined) ??
           (typeof req.body?.token === 'string' ? req.body.token : undefined);
 
-        if (token && !jobManager.verifyUploadToken(jobId, token)) {
+        if (token && !(await jobManager.verifyUploadTokenAsync(jobId, token))) {
           res.status(403).json({ error: 'Invalid upload token' });
           return;
         }
@@ -473,7 +481,7 @@ export function createApp(options: CreateAppOptions = {}) {
           return;
         }
 
-        const updatedJob = jobManager.getPublicJob(jobId);
+        const updatedJob = await jobManager.ensurePublicJob(jobId);
         res.status(201).json({
           jobId,
           uploaded: addedItems,
@@ -486,17 +494,21 @@ export function createApp(options: CreateAppOptions = {}) {
   );
 
   // Update item slot (front | back | null)
-  app.patch('/api/jobs/:jobId/items/:itemId', (req: Request, res: Response) => {
-    const jobId = param(req.params.jobId);
-    const itemId = param(req.params.itemId);
-    const rawSlot = req.body?.slot;
-    const slot = rawSlot === 'front' || rawSlot === 'back' ? rawSlot : null;
-    const item = jobManager.updateItemSlot(jobId, itemId, slot);
-    if (!item) {
-      res.status(404).json({ error: 'Job or item not found' });
-      return;
+  app.patch('/api/jobs/:jobId/items/:itemId', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const jobId = param(req.params.jobId);
+      const itemId = param(req.params.itemId);
+      const rawSlot = req.body?.slot;
+      const slot = rawSlot === 'front' || rawSlot === 'back' ? rawSlot : null;
+      const item = await jobManager.updateItemSlot(jobId, itemId, slot);
+      if (!item) {
+        res.status(404).json({ error: 'Job or item not found' });
+        return;
+      }
+      res.json({ item: jobManager.toPublicItem(item) });
+    } catch (err) {
+      next(err);
     }
-    res.json({ item: jobManager.toPublicItem(item) });
   });
 
   // Split a 2-in-1 capture into front & back items
@@ -504,7 +516,7 @@ export function createApp(options: CreateAppOptions = {}) {
     try {
       const jobId = param(req.params.jobId);
       const itemId = param(req.params.itemId);
-      const job = jobManager.getJob(jobId);
+      const job = await jobManager.ensureJob(jobId);
       const item = job?.items.find((i) => i.itemId === itemId);
       if (!job || !item) {
         res.status(404).json({ error: 'Job or item not found' });
@@ -515,6 +527,7 @@ export function createApp(options: CreateAppOptions = {}) {
       const direction: 'auto' | 'horizontal' | 'vertical' =
         rawDir === 'horizontal' || rawDir === 'vertical' ? rawDir : 'auto';
 
+      await jobManager.ensureFileLocal(jobId, item.originalPath);
       const srcBuffer = await fsPromises.readFile(item.originalPath);
       const [side1Buf, side2Buf] = await splitImageBuffer(srcBuffer, direction);
 
@@ -546,7 +559,7 @@ export function createApp(options: CreateAppOptions = {}) {
       // Only remove original item after both split halves succeeded
       await jobManager.removeItem(jobId, itemId);
 
-      const updatedJob = jobManager.getPublicJob(jobId);
+      const updatedJob = await jobManager.ensurePublicJob(jobId);
       res.status(201).json({
         items: [jobManager.toPublicItem(frontItem), jobManager.toPublicItem(backItem)],
         allItems: updatedJob?.items ?? [],
@@ -573,37 +586,47 @@ export function createApp(options: CreateAppOptions = {}) {
   });
 
   // Serve item proxy image (no-store)
-  app.get('/api/jobs/:jobId/items/:itemId/proxy', (req: Request, res: Response) => {
-    const jobId = param(req.params.jobId);
-    const itemId = param(req.params.itemId);
-    const job = jobManager.getJob(jobId);
-    const item = job?.items.find((i) => i.itemId === itemId);
-    if (!job || !item) {
-      res.status(404).json({ error: 'Item not found' });
-      return;
+  app.get('/api/jobs/:jobId/items/:itemId/proxy', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const jobId = param(req.params.jobId);
+      const itemId = param(req.params.itemId);
+      const job = await jobManager.ensureJob(jobId);
+      const item = job?.items.find((i) => i.itemId === itemId);
+      if (!job || !item) {
+        res.status(404).json({ error: 'Item not found' });
+        return;
+      }
+      await jobManager.ensureFileLocal(jobId, item.proxyPath);
+      res.setHeader('Cache-Control', 'no-store');
+      res.sendFile(item.proxyPath);
+    } catch (err) {
+      next(err);
     }
-    res.setHeader('Cache-Control', 'no-store');
-    res.sendFile(item.proxyPath);
   });
 
   // Serve processed proxy image (no-store)
-  app.get('/api/jobs/:jobId/items/:itemId/processed', (req: Request, res: Response) => {
-    const jobId = param(req.params.jobId);
-    const itemId = param(req.params.itemId);
-    const job = jobManager.getJob(jobId);
-    const item = job?.items.find((i) => i.itemId === itemId);
-    if (!job || !item || !item.processedProxyPath) {
-      res.status(404).json({ error: 'Processed item not found' });
-      return;
+  app.get('/api/jobs/:jobId/items/:itemId/processed', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const jobId = param(req.params.jobId);
+      const itemId = param(req.params.itemId);
+      const job = await jobManager.ensureJob(jobId);
+      const item = job?.items.find((i) => i.itemId === itemId);
+      if (!job || !item || !item.processedProxyPath) {
+        res.status(404).json({ error: 'Processed item not found' });
+        return;
+      }
+      await jobManager.ensureFileLocal(jobId, item.processedProxyPath);
+      res.setHeader('Cache-Control', 'no-store');
+      res.sendFile(item.processedProxyPath);
+    } catch (err) {
+      next(err);
     }
-    res.setHeader('Cache-Control', 'no-store');
-    res.sendFile(item.processedProxyPath);
   });
 
   // Process items through Cloud AI / CV Pipeline
   app.post('/api/jobs/:jobId/process', async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const job = jobManager.getJob(param(req.params.jobId));
+      const job = await jobManager.ensureJob(param(req.params.jobId));
       if (!job) {
         res.status(404).json({ error: 'Job not found or expired' });
         return;
@@ -616,6 +639,7 @@ export function createApp(options: CreateAppOptions = {}) {
       }
 
       jobManager.touchJob(job.jobId);
+      await jobManager.ensureItemFilesLocal(job, parsed.data.itemIds);
       const output = await processJobItems(
         job,
         parsed.data.itemIds,
@@ -623,6 +647,12 @@ export function createApp(options: CreateAppOptions = {}) {
         parsed.data.recipe,
         parsed.data.passportSize,
       );
+
+      const touchedPaths = output.processed
+        .map((proc) => job.items.find((i) => i.itemId === proc.itemId))
+        .filter((item): item is NonNullable<typeof item> => Boolean(item))
+        .flatMap((item) => [item.processedPath, item.processedProxyPath].filter((p): p is string => Boolean(p)));
+      await jobManager.syncJob(job, touchedPaths);
 
       for (const proc of output.processed) {
         const item = job.items.find((i) => i.itemId === proc.itemId);
@@ -643,7 +673,7 @@ export function createApp(options: CreateAppOptions = {}) {
   // Render 300 DPI print sheet (PDF, JPEG, or preview-png)
   app.post('/api/jobs/:jobId/render-sheet', async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const job = jobManager.getJob(param(req.params.jobId));
+      const job = await jobManager.ensureJob(param(req.params.jobId));
       if (!job) {
         res.status(404).json({ error: 'Job not found or expired' });
         return;
@@ -657,6 +687,7 @@ export function createApp(options: CreateAppOptions = {}) {
 
       jobManager.touchJob(job.jobId);
       const renderInput = { ...parsed.data };
+      await jobManager.ensureItemFilesLocal(job, renderInput.itemIds);
       if (renderInput.printerProfileId) {
         const profile = await shopStore.getProfileById(renderInput.printerProfileId);
         if (profile) {
@@ -699,7 +730,7 @@ export function createApp(options: CreateAppOptions = {}) {
       try {
         const jobId = param(req.params.jobId);
         const itemId = param(req.params.itemId);
-        const job = jobManager.getJob(jobId);
+        const job = await jobManager.ensureJob(jobId);
         const item = job?.items.find((i) => i.itemId === itemId);
         if (!job || !item) {
           res.status(404).json({ error: 'Job or item not found' });
@@ -713,6 +744,7 @@ export function createApp(options: CreateAppOptions = {}) {
         }
 
         jobManager.touchJob(job.jobId);
+        await jobManager.ensureItemFilesLocal(job, [itemId]);
         const result = await exportPortalOptimizedJpeg(item, parsed.data);
         await shopStore.recordPortalExport(job.jobId);
 
@@ -810,7 +842,7 @@ export function createApp(options: CreateAppOptions = {}) {
   app.post('/api/shop/print-silent', async (req: Request, res: Response, next: NextFunction) => {
     try {
       const jobId = typeof req.body?.jobId === 'string' ? req.body.jobId : '';
-      const job = jobManager.getJob(jobId);
+      const job = await jobManager.ensureJob(jobId);
       if (!job) {
         res.status(404).json({ error: 'Job not found or expired' });
         return;
@@ -933,7 +965,7 @@ export function createApp(options: CreateAppOptions = {}) {
       }
 
       if (jobId) {
-        const job = jobManager.getJob(jobId);
+        const job = await jobManager.ensureJob(jobId);
         if (!job) {
           res.status(404).json({ error: 'Job not found or expired' });
           return;
@@ -944,7 +976,7 @@ export function createApp(options: CreateAppOptions = {}) {
           mimeType: 'image/png',
           slot,
         });
-        const updatedJob = jobManager.getPublicJob(jobId);
+        const updatedJob = await jobManager.ensurePublicJob(jobId);
         res.status(201).json({
           available: true,
           item: jobManager.toPublicItem(item),
@@ -981,7 +1013,7 @@ export function createApp(options: CreateAppOptions = {}) {
   app.get('/api/jobs/:jobId/receipt.pdf', async (req: Request, res: Response, next: NextFunction) => {
     try {
       const jobId = param(req.params.jobId);
-      const job = jobManager.getPublicJob(jobId);
+      const job = await jobManager.ensurePublicJob(jobId);
       if (!job) {
         res.status(404).json({ error: 'Job not found or expired' });
         return;
@@ -1020,10 +1052,10 @@ export function createApp(options: CreateAppOptions = {}) {
     }
   });
 
-  // Serve client/dist statically in production if it exists
+  // Serve client/dist statically in production if it exists (Vercel serves static CDN directly)
   const clientDistDir =
     options.clientDistDir ?? path.resolve(SERVER_ROOT, '..', 'client', 'dist');
-  if (fs.existsSync(clientDistDir)) {
+  if (!process.env.VERCEL && fs.existsSync(clientDistDir)) {
     app.use(express.static(clientDistDir));
     app.get('*', (req: Request, res: Response, next: NextFunction) => {
       if (req.path.startsWith('/api/')) {

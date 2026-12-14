@@ -1,10 +1,13 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { SERVER_ROOT } from './jobManager.js';
 import type { PresetId, PrinterProfile, ShopPricing, ShopStats } from './types.js';
 
-export const DEFAULT_SHOP_CONFIG_PATH = path.join(SERVER_ROOT, 'shop-config.json');
+export const DEFAULT_SHOP_CONFIG_PATH = process.env.VERCEL
+  ? path.join(os.tmpdir(), 'docprint-shop-config.json')
+  : path.join(SERVER_ROOT, 'shop-config.json');
 
 export const DEFAULT_SHOP_PRICING: ShopPricing = {
   currency: '₹',

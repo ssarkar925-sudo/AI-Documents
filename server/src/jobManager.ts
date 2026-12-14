@@ -1,8 +1,10 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
+import { del, get, list, put } from '@vercel/blob';
 import type { Response } from 'express';
 import { PDFDocument, PDFName, PDFRawStream, PDFDict, PDFNumber } from 'pdf-lib';
 import QRCode from 'qrcode';
@@ -12,7 +14,9 @@ import { HttpError, type DpiStatus, type JobItem, type JobRecord, type PipelineR
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 export const SERVER_ROOT = path.resolve(__dirname, '..');
-export const DEFAULT_TMP_JOBS_DIR = path.join(SERVER_ROOT, 'tmp-jobs');
+export const DEFAULT_TMP_JOBS_DIR = process.env.VERCEL
+  ? path.join(os.tmpdir(), 'docprint-tmp-jobs')
+  : path.join(SERVER_ROOT, 'tmp-jobs');
 
 export const DEFAULT_TTL_SECONDS = 30 * 60; // 30 minutes
 export const PROXY_MAX_DIMENSION = 2048;
@@ -21,6 +25,7 @@ export interface JobManagerOptions {
   tmpJobsDir?: string;
   ttlSeconds?: number;
   sweepIntervalMs?: number;
+  useBlob?: boolean;
 }
 
 export interface PublicJobItem {
@@ -323,6 +328,7 @@ async function rasterizePdfUpload(
 export class JobManager {
   private readonly jobs = new Map<string, JobRecord>();
   private readonly sseClients = new Map<string, Set<Response>>();
+  private readonly explicitUseBlob?: boolean;
   public readonly tmpJobsDir: string;
   public readonly ttlSeconds: number;
   private sweepTimer: NodeJS.Timeout | null = null;
@@ -330,6 +336,118 @@ export class JobManager {
   constructor(options: JobManagerOptions = {}) {
     this.tmpJobsDir = options.tmpJobsDir ?? DEFAULT_TMP_JOBS_DIR;
     this.ttlSeconds = options.ttlSeconds ?? DEFAULT_TTL_SECONDS;
+    this.explicitUseBlob = options.useBlob;
+  }
+
+  private isBlobEnabled(): boolean {
+    if (this.explicitUseBlob === false) return false;
+    if (this.explicitUseBlob === true) return Boolean(process.env.BLOB_READ_WRITE_TOKEN);
+    return Boolean(process.env.BLOB_READ_WRITE_TOKEN && process.env.VITEST !== 'true');
+  }
+
+  private blobKey(jobId: string, filename: string): string {
+    return `jobs/${jobId}/${filename}`;
+  }
+
+  private async syncFileToBlob(jobId: string, filePath: string): Promise<void> {
+    if (!this.isBlobEnabled()) return;
+    const buffer = await fs.readFile(filePath);
+    await put(this.blobKey(jobId, path.basename(filePath)), buffer, {
+      access: 'private',
+      addRandomSuffix: false,
+      allowOverwrite: true,
+    });
+  }
+
+  async syncJob(job: JobRecord, touchedPaths: string[] = []): Promise<void> {
+    if (!this.isBlobEnabled() || job.wiped) return;
+    const uniquePaths = Array.from(new Set(touchedPaths.filter(Boolean)));
+    if (uniquePaths.length > 0) {
+      await Promise.all(uniquePaths.map((filePath) => this.syncFileToBlob(job.jobId, filePath)));
+    }
+    await put(this.blobKey(job.jobId, 'meta.json'), JSON.stringify(job), {
+      access: 'private',
+      addRandomSuffix: false,
+      allowOverwrite: true,
+      contentType: 'application/json',
+    });
+  }
+
+  async ensureFileLocal(jobId: string, filePath: string): Promise<void> {
+    try {
+      await fs.access(filePath);
+      return;
+    } catch {
+      // Missing in this container's /tmp; hydrate from private Blob if enabled
+    }
+    if (!this.isBlobEnabled()) {
+      throw new HttpError(404, 'File not found');
+    }
+    const result = await get(this.blobKey(jobId, path.basename(filePath)), {
+      access: 'private',
+      useCache: false,
+    });
+    if (!result || result.statusCode !== 200 || !result.stream) {
+      throw new HttpError(404, 'File not found or expired');
+    }
+    const buf = Buffer.from(await new Response(result.stream).arrayBuffer());
+    await fs.mkdir(path.dirname(filePath), { recursive: true });
+    await fs.writeFile(filePath, buf);
+  }
+
+  async ensureItemFilesLocal(job: JobRecord, itemIds?: string[]): Promise<void> {
+    if (!this.isBlobEnabled()) return;
+    const targets =
+      itemIds && itemIds.length > 0
+        ? job.items.filter((i) => itemIds.includes(i.itemId))
+        : job.items;
+    const paths = targets.flatMap((i) =>
+      [i.originalPath, i.processedPath].filter((p): p is string => Boolean(p)),
+    );
+    await Promise.all(paths.map((p) => this.ensureFileLocal(job.jobId, p).catch(() => undefined)));
+  }
+
+  async ensureJob(jobId: string): Promise<JobRecord | undefined> {
+    const existing = this.getJob(jobId);
+    if (existing) return existing;
+    if (!this.isBlobEnabled()) return undefined;
+
+    const result = await get(this.blobKey(jobId, 'meta.json'), {
+      access: 'private',
+      useCache: false,
+    }).catch(() => null);
+    if (!result || result.statusCode !== 200 || !result.stream) return undefined;
+
+    const raw = await new Response(result.stream).text();
+    const record = JSON.parse(raw) as JobRecord;
+    if (!record || record.wiped || Date.now() >= record.expiresAt) {
+      void this.wipeJob(jobId);
+      return undefined;
+    }
+
+    const dirPath = path.join(this.tmpJobsDir, jobId);
+    record.dirPath = dirPath;
+    for (const item of record.items) {
+      if (item.originalPath) item.originalPath = path.join(dirPath, path.basename(item.originalPath));
+      if (item.proxyPath) item.proxyPath = path.join(dirPath, path.basename(item.proxyPath));
+      if (item.processedPath) item.processedPath = path.join(dirPath, path.basename(item.processedPath));
+      if (item.processedProxyPath) {
+        item.processedProxyPath = path.join(dirPath, path.basename(item.processedProxyPath));
+      }
+    }
+    await fs.mkdir(dirPath, { recursive: true });
+    this.jobs.set(jobId, record);
+    return record;
+  }
+
+  async ensurePublicJob(jobId: string): Promise<PublicJobView | undefined> {
+    const job = await this.ensureJob(jobId);
+    return job ? this.toPublicView(job) : undefined;
+  }
+
+  async verifyUploadTokenAsync(jobId: string, token?: string): Promise<boolean> {
+    await this.ensureJob(jobId);
+    return this.verifyUploadToken(jobId, token);
   }
 
   async init(sweepIntervalMs = 60_000): Promise<void> {
@@ -426,6 +544,7 @@ export class JobManager {
     };
 
     this.jobs.set(jobId, record);
+    await this.syncJob(record);
     return this.toPublicView(record);
   }
 
@@ -471,7 +590,7 @@ export class JobManager {
       slot?: 'front' | 'back' | null;
     },
   ): Promise<JobItem> {
-    const job = this.getJob(jobId);
+    const job = await this.ensureJob(jobId);
     if (!job) {
       throw new HttpError(404, 'Job not found or expired');
     }
@@ -618,6 +737,7 @@ export class JobManager {
       }
 
       job.items.push(item);
+      await this.syncJob(job, [item.originalPath, item.proxyPath]);
       this.emitSse(jobId, 'item-added', {
         jobId,
         item: this.toPublicItem(item),
@@ -642,7 +762,7 @@ export class JobManager {
     filename: string,
     slot?: 'front' | 'back' | null,
   ): Promise<JobItem[]> {
-    const job = this.getJob(jobId);
+    const job = await this.ensureJob(jobId);
     if (!job) {
       throw new HttpError(404, 'Job not found or expired');
     }
@@ -745,11 +865,15 @@ export class JobManager {
       created.push(item);
     }
 
+    if (created.length > 0) {
+      const touched = created.flatMap((i) => [i.originalPath, i.proxyPath]);
+      await this.syncJob(job, touched);
+    }
     return created;
   }
 
-  updateItemSlot(jobId: string, itemId: string, slot: 'front' | 'back' | null): JobItem | undefined {
-    const job = this.getJob(jobId);
+  async updateItemSlot(jobId: string, itemId: string, slot: 'front' | 'back' | null): Promise<JobItem | undefined> {
+    const job = await this.ensureJob(jobId);
     if (!job) return undefined;
     const item = job.items.find((i) => i.itemId === itemId);
     if (!item) return undefined;
@@ -763,12 +887,13 @@ export class JobManager {
     }
     item.slot = slot;
     this.touchJob(jobId);
+    await this.syncJob(job);
     this.emitSse(jobId, 'item-updated', { jobId, item: this.toPublicItem(item) });
     return item;
   }
 
   async removeItem(jobId: string, itemId: string): Promise<boolean> {
-    const job = this.getJob(jobId);
+    const job = await this.ensureJob(jobId);
     if (!job) return false;
     const idx = job.items.findIndex((i) => i.itemId === itemId);
     if (idx === -1) return false;
@@ -782,6 +907,10 @@ export class JobManager {
     ].filter((p): p is string => Boolean(p));
 
     await Promise.all(paths.map((p) => fs.rm(p, { force: true }).catch(() => undefined)));
+    if (this.isBlobEnabled()) {
+      await del(paths.map((p) => this.blobKey(jobId, path.basename(p)))).catch(() => undefined);
+      await this.syncJob(job);
+    }
     this.emitSse(jobId, 'item-removed', { jobId, itemId });
     return true;
   }
@@ -816,6 +945,13 @@ export class JobManager {
     }
 
     await fs.rm(dirPath, { recursive: true, force: true });
+    if (this.isBlobEnabled()) {
+      const listed = await list({ prefix: `jobs/${jobId}/` }).catch(() => ({ blobs: [] }));
+      if (listed.blobs.length > 0) {
+        existed = true;
+        await del(listed.blobs.map((b) => b.url)).catch(() => undefined);
+      }
+    }
     return existed;
   }
 

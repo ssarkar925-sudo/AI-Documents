@@ -12,7 +12,8 @@
     "build:client": "npm --prefix client run build",
     "start": "npm --prefix server run start",
     "test": "npm --prefix server test",
-    "install:all": "npm install && npm --prefix server install && npm --prefix client install"
+    "install:all": "npm install && npm --prefix server install && npm --prefix client install",
+    "vercel:install": "npm --prefix client install && npm --prefix server pkg delete optionalDependencies && rm -f server/package-lock.json && npm --prefix server install --omit=dev --no-audit --no-fund && npm --prefix server install --no-save --no-audit --no-fund typescript @types/node @types/cors @types/express @types/multer @types/qrcode"
   },
   "devDependencies": {
     "concurrently": "^9.1.2"

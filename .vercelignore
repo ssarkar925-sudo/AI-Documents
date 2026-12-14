@@ -1,0 +1,12 @@
+node_modules
+client/node_modules
+client/dist
+server/node_modules
+server/dist
+server/tmp-jobs
+server/.env
+server/shop-config.json
+docker
+render.yaml
+.git
+*.log

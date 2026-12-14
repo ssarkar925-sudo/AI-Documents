@@ -203,6 +203,46 @@ export async function wipeJob(jobId: string): Promise<void> {
   }
 }
 
+async function shrinkOversizedImageForUpload(file: File): Promise<File> {
+  const MAX_BYTES = 3.5 * 1024 * 1024;
+  if (
+    file.size <= MAX_BYTES ||
+    !file.type.startsWith('image/') ||
+    typeof document === 'undefined' ||
+    typeof createImageBitmap === 'undefined'
+  ) {
+    return file;
+  }
+  try {
+    const bitmap = await createImageBitmap(file);
+    const maxDim = 3200;
+    const scale = Math.min(1, maxDim / Math.max(bitmap.width, bitmap.height));
+    const width = Math.max(1, Math.round(bitmap.width * scale));
+    const height = Math.max(1, Math.round(bitmap.height * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      bitmap.close();
+      return file;
+    }
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, width, height);
+    ctx.drawImage(bitmap, 0, 0, width, height);
+    bitmap.close();
+
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob(resolve, 'image/jpeg', 0.9),
+    );
+    if (!blob || blob.size >= file.size) return file;
+    const baseName = file.name.replace(/\.[^.]+$/, '') || 'upload';
+    return new File([blob], `${baseName}.jpg`, { type: 'image/jpeg' });
+  } catch {
+    return file;
+  }
+}
+
 export async function uploadFiles(
   jobId: string,
   files: File[],
@@ -210,7 +250,8 @@ export async function uploadFiles(
 ): Promise<JobItem[]> {
   const form = new FormData();
   for (const f of files) {
-    form.append('files', f);
+    const prepared = await shrinkOversizedImageForUpload(f);
+    form.append('files', prepared);
   }
   if (options?.slot) {
     form.append('slot', options.slot);
@@ -220,14 +261,17 @@ export async function uploadFiles(
   if (options?.slot) qs.set('slot', options.slot);
   const query = qs.toString() ? `?${qs.toString()}` : '';
 
-  const fetcher = options?.token ? fetch : apiFetch;
-  const res = await fetcher(`/api/jobs/${encodeURIComponent(jobId)}/upload${query}`, {
-    method: 'POST',
-    body: form,
-  });
+  const targetUrl = `/api/jobs/${encodeURIComponent(jobId)}/upload${query}`;
+  const res = options?.token
+    ? await fetch(apiUrl(targetUrl), { method: 'POST', body: form })
+    : await apiFetch(targetUrl, { method: 'POST', body: form });
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
-    throw new Error(errText || `Upload failed (${res.status})`);
+    throw new Error(
+      res.status === 413
+        ? 'File exceeds 4.5 MB serverless upload limit; try a smaller JPEG or compressed PDF.'
+        : errText || `Upload failed (${res.status})`,
+    );
   }
   const data = await res.json();
   const rawItems: Record<string, unknown>[] = Array.isArray(data.items)
@@ -247,12 +291,18 @@ export async function uploadDataUrl(
   options?: { slot?: SlotType; token?: string }
 ): Promise<JobItem[]> {
   const qs = options?.token ? `?token=${encodeURIComponent(options.token)}` : '';
-  const fetcher = options?.token ? fetch : apiFetch;
-  const res = await fetcher(`/api/jobs/${encodeURIComponent(jobId)}/upload${qs}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ dataUrl, filename, slot: options?.slot }),
-  });
+  const targetUrl = `/api/jobs/${encodeURIComponent(jobId)}/upload${qs}`;
+  const res = options?.token
+    ? await fetch(apiUrl(targetUrl), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dataUrl, filename, slot: options?.slot }),
+      })
+    : await apiFetch(targetUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dataUrl, filename, slot: options?.slot }),
+      });
   if (!res.ok) {
     throw new Error(`Clipboard upload failed (${res.status})`);
   }
@@ -472,6 +522,8 @@ export async function fetchShopStats(): Promise<ShopStats> {
     sheetsPrintedToday: Number(data.sheetsPrintedToday ?? 0),
     jobsCompletedToday: Number(data.jobsCompletedToday ?? 0),
     revenueToday: typeof data.revenueToday === 'number' ? data.revenueToday : 0,
+    persistence: data.persistence === 'supabase' ? 'supabase' : 'local-json',
+    supabaseConnected: Boolean(data.supabaseConnected),
   };
 }
 

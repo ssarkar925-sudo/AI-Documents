@@ -1,0 +1,2141 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import sharp from 'sharp';
+import { calculateEffectiveDpi, PROXY_MAX_DIMENSION } from './jobManager.js';
+import {
+  HttpError,
+  type CropRect,
+  type JobItem,
+  type JobRecord,
+  type NormalizedPoint,
+  type PipelineRecipe,
+  type PresetId,
+  type ProcessedItemResult,
+} from './types.js';
+
+export type AiProviderName =
+  | 'cloud-ai-endpoint'
+  | 'gemini-vision'
+  | 'openai-vision'
+  | 'openrouter-vision'
+  | 'nvidia-nim-vision'
+  | 'groq-vision'
+  | 'cloud-cv-worker';
+
+export function getConfiguredAiProviders(): AiProviderName[] {
+  const providers: AiProviderName[] = [];
+  if (process.env.CLOUD_AI_ENDPOINT?.trim()) providers.push('cloud-ai-endpoint');
+  if (process.env.GEMINI_API_KEY?.trim()) providers.push('gemini-vision');
+  if (process.env.OPENAI_API_KEY?.trim()) providers.push('openai-vision');
+  if (process.env.OPENROUTER_API_KEY?.trim()) providers.push('openrouter-vision');
+  if (process.env.NVIDIA_API_KEY?.trim()) providers.push('nvidia-nim-vision');
+  if (process.env.GROQ_API_KEY?.trim()) providers.push('groq-vision');
+  providers.push('cloud-cv-worker');
+  return providers;
+}
+
+export function getDefaultRecipeForPreset(
+  preset: PresetId,
+  existing?: Partial<PipelineRecipe>,
+): PipelineRecipe {
+  const base: PipelineRecipe = {
+    mode: 'doc',
+    rotate90: 0,
+    straightenDeg: 0,
+    flipH: false,
+    brightness: 0,
+    contrast: 0,
+    exposure: 0,
+    saturation: 0,
+    warmth: 0,
+    sharpen: 0,
+    deshadow: 0,
+    docMode: 'color-preserve',
+    aiEnhance: false,
+    aiUpscale: false,
+    aiBgReplace: 'none',
+    autoQuad: false,
+    autoOrient: true,
+    watermark: 'none',
+    redactions: [],
+  };
+
+  let presetDefaults: Partial<PipelineRecipe> = {};
+  switch (preset) {
+    case 'doc-clean-a4':
+      presetDefaults = {
+        mode: 'doc',
+        deshadow: 75,
+        contrast: 20,
+        sharpen: 35,
+        docMode: 'grayscale',
+        aiEnhance: true,
+        autoQuad: true,
+      };
+      break;
+    case 'doc-color-a4':
+      presetDefaults = {
+        mode: 'doc',
+        deshadow: 75,
+        contrast: 18,
+        sharpen: 35,
+        docMode: 'color-preserve',
+        aiEnhance: true,
+        autoQuad: true,
+      };
+      break;
+    case 'id-fb-a4':
+    case 'id-fb-4x6':
+      presetDefaults = {
+        mode: 'id',
+        deshadow: 22,
+        contrast: 12,
+        sharpen: 30,
+        docMode: 'color-preserve',
+        aiEnhance: true,
+        autoQuad: true,
+      };
+      break;
+    case 'aadhaar-pan-a4':
+      presetDefaults = {
+        mode: 'id',
+        deshadow: 22,
+        contrast: 12,
+        sharpen: 30,
+        docMode: 'color-preserve',
+        aiEnhance: true,
+        autoQuad: true,
+        autoOrient: true,
+      };
+      break;
+    case 'passport-8up-4x6':
+    case 'passport-bg-4x6':
+      presetDefaults = {
+        mode: 'photo',
+        exposure: 8,
+        contrast: 8,
+        sharpen: 20,
+        aiEnhance: true,
+        aiBgReplace: 'white',
+      };
+      break;
+    case 'photo-4x6':
+      presetDefaults = {
+        mode: 'photo',
+        exposure: 6,
+        contrast: 10,
+        saturation: 12,
+        sharpen: 20,
+        aiEnhance: true,
+      };
+      break;
+    case 'custom':
+    default:
+      presetDefaults = {};
+      break;
+  }
+
+  return {
+    ...base,
+    ...presetDefaults,
+    ...existing,
+  };
+}
+
+function getTargetInchesForPreset(
+  preset: PresetId,
+  passportSize: '35x45mm' | '2x2in' = '35x45mm',
+): { wIn: number; hIn: number } {
+  switch (preset) {
+    case 'id-fb-a4':
+    case 'id-fb-4x6':
+    case 'aadhaar-pan-a4':
+      return { wIn: 85.6 / 25.4, hIn: 53.98 / 25.4 };
+    case 'passport-8up-4x6':
+    case 'passport-bg-4x6':
+      return passportSize === '2x2in'
+        ? { wIn: 2.0, hIn: 2.0 }
+        : { wIn: 35 / 25.4, hIn: 45 / 25.4 };
+    case 'photo-4x6':
+      return { wIn: 4.0, hIn: 6.0 };
+    case 'doc-clean-a4':
+    case 'doc-color-a4':
+    case 'custom':
+    default:
+      return { wIn: 210 / 25.4, hIn: 297 / 25.4 };
+  }
+}
+
+function clamp(v: number, min: number, max: number): number {
+  return v < min ? min : v > max ? max : v;
+}
+
+interface ExternalAiAnalysisResult {
+  provider: AiProviderName;
+  quad?: [NormalizedPoint, NormalizedPoint, NormalizedPoint, NormalizedPoint];
+  crop?: CropRect;
+  faceBox?: CropRect;
+  detectedType?: 'doc' | 'id' | 'photo';
+  rotate90?: 0 | 90 | 180 | 270;
+  notes: string[];
+}
+
+export function validateNormalizedQuad(
+  quad: unknown,
+): [NormalizedPoint, NormalizedPoint, NormalizedPoint, NormalizedPoint] | undefined {
+  if (!Array.isArray(quad) || quad.length !== 4) return undefined;
+  const rawPts = quad.map((p) => ({
+    x: p && typeof p === 'object' ? Number((p as NormalizedPoint).x) : NaN,
+    y: p && typeof p === 'object' ? Number((p as NormalizedPoint).y) : NaN,
+  }));
+  if (rawPts.some((p) => !Number.isFinite(p.x) || !Number.isFinite(p.y) || p.x < 0 || p.y < 0)) {
+    return undefined;
+  }
+
+  // Gemini frequently returns [0..1000] scale even when [0..1] is requested
+  const usesThousandScale = rawPts.some((p) => p.x > 1.5 || p.y > 1.5);
+  if (usesThousandScale && rawPts.some((p) => p.x > 1000.5 || p.y > 1000.5)) {
+    return undefined;
+  }
+  const scale = usesThousandScale ? 1000 : 1;
+
+  return rawPts.map((p) => ({
+    x: clamp(p.x / scale, 0, 1),
+    y: clamp(p.y / scale, 0, 1),
+  })) as [NormalizedPoint, NormalizedPoint, NormalizedPoint, NormalizedPoint];
+}
+
+export function validateNormalizedRect(rect: unknown): CropRect | undefined {
+  if (!rect || typeof rect !== 'object') return undefined;
+  const r = rect as Partial<CropRect>;
+  let x = Number(r.x);
+  let y = Number(r.y);
+  let w = Number(r.w);
+  let h = Number(r.h);
+  if (![x, y, w, h].every((v) => Number.isFinite(v) && v >= 0)) {
+    return undefined;
+  }
+
+  const usesThousandScale = x > 1.5 || y > 1.5 || w > 1.5 || h > 1.5;
+  if (usesThousandScale) {
+    if (x > 1000.5 || y > 1000.5 || w > 1000.5 || h > 1000.5) return undefined;
+    x /= 1000;
+    y /= 1000;
+    w /= 1000;
+    h /= 1000;
+  }
+
+  x = clamp(x, 0, 0.96);
+  y = clamp(y, 0, 0.96);
+  w = clamp(w, 0, 1 - x);
+  h = clamp(h, 0, 1 - y);
+  if (w < 0.04 || h < 0.04) return undefined;
+  return { x, y, w, h };
+}
+
+function parseVisionJsonText(
+  rawText: string,
+  provider: AiProviderName,
+  fallbackNote: string,
+): ExternalAiAnalysisResult | null {
+  try {
+    const cleaned = rawText
+      .trim()
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/\s*```$/i, '')
+      .trim();
+    const parsed = JSON.parse(cleaned) as {
+      quad?: unknown;
+      crop?: unknown;
+      faceBox?: unknown;
+      detectedType?: unknown;
+      topEdge?: unknown;
+      rotate90?: unknown;
+      notes?: unknown;
+    };
+    const validQuad = validateNormalizedQuad(parsed.quad);
+    const validCrop = validateNormalizedRect(parsed.crop);
+    const validFaceBox = validateNormalizedRect(parsed.faceBox);
+    const detectedType =
+      parsed.detectedType === 'doc' ||
+      parsed.detectedType === 'id' ||
+      parsed.detectedType === 'photo'
+        ? parsed.detectedType
+        : undefined;
+
+    let rotate90: 0 | 90 | 180 | 270 | undefined;
+    if (parsed.topEdge === 'top') rotate90 = 0;
+    else if (parsed.topEdge === 'left') rotate90 = 90;
+    else if (parsed.topEdge === 'bottom') rotate90 = 180;
+    else if (parsed.topEdge === 'right') rotate90 = 270;
+    else if (
+      parsed.rotate90 === 0 ||
+      parsed.rotate90 === 90 ||
+      parsed.rotate90 === 180 ||
+      parsed.rotate90 === 270
+    ) {
+      rotate90 = parsed.rotate90;
+    }
+    const notes =
+      Array.isArray(parsed.notes) && parsed.notes.length > 0
+        ? parsed.notes.filter((n): n is string => typeof n === 'string' && n.trim().length > 0)
+        : [fallbackNote];
+
+    return {
+      provider,
+      quad: validQuad,
+      crop: validCrop,
+      faceBox: validFaceBox,
+      detectedType,
+      rotate90,
+      notes: notes.length > 0 ? notes : [fallbackNote],
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function callOpenAiCompatibleVision(params: {
+  provider: AiProviderName;
+  endpoint: string;
+  apiKey: string;
+  model: string;
+  base64: string;
+  prompt: string;
+  timeoutMs?: number;
+}): Promise<ExternalAiAnalysisResult | null> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), params.timeoutMs ?? 2500);
+  try {
+    const res = await fetch(params.endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${params.apiKey}`,
+      },
+      body: JSON.stringify({
+        model: params.model,
+        messages: [
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: params.prompt },
+              {
+                type: 'image_url',
+                image_url: { url: `data:image/jpeg;base64,${params.base64}` },
+              },
+            ],
+          },
+        ],
+        temperature: 0.1,
+        max_tokens: 300,
+      }),
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+
+    const data = (await res.json()) as {
+      choices?: Array<{ message?: { content?: string } }>;
+    };
+    const text = data.choices?.[0]?.message?.content;
+    if (!text) return null;
+
+    return parseVisionJsonText(text, params.provider, `${params.provider} analysis applied`);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+/**
+ * Optional external Cloud AI Adapter with resilient fallback chain:
+ * CLOUD_AI_ENDPOINT -> GEMINI_API_KEY -> OPENAI_API_KEY -> OPENROUTER_API_KEY -> NVIDIA_API_KEY -> GROQ_API_KEY.
+ * Returns null if none succeed, allowing seamless fallback to built-in cloud-cv-worker.
+ */
+async function tryExternalCloudAiAnalysis(
+  proxyBuffer: Buffer,
+  mode: PipelineRecipe['mode'],
+): Promise<ExternalAiAnalysisResult | null> {
+  const configured = getConfiguredAiProviders().filter((p) => p !== 'cloud-cv-worker');
+  if (configured.length === 0) {
+    return null;
+  }
+
+  const deadline = Date.now() + 11000;
+  const remainingMs = () => deadline - Date.now();
+
+  // Downscale proxy to <= 768px JPEG (q=75) for fast external vision transfer
+  const visionJpeg = await sharp(proxyBuffer)
+    .resize({ width: 768, height: 768, fit: 'inside', withoutEnlargement: true })
+    .flatten({ background: '#ffffff' })
+    .jpeg({ quality: 75 })
+    .toBuffer();
+
+  const base64 = visionJpeg.toString('base64');
+  const prompt =
+    mode === 'photo'
+      ? 'Analyze this photo for 35:45 passport printing. If it is a small photo sitting on a blank scanner bed, return "crop" bounding ONLY the photo. Otherwise, if it is a portrait/selfie, frame a tight 35:45 head-and-shoulders "crop" including ~8-10% clean background headroom ABOVE the top of the hair so the head is not clipped at the top edge, and exclude any bottom date/timestamp (keep crop bottom y+h <= 0.93 if timestamp exists), plus "faceBox" around the face. Use [0..1] normalized coordinates (top-left origin). Respond strictly in JSON: {"crop":{"x":0,"y":0,"w":1,"h":1},"faceBox":{"x":0.3,"y":0.2,"w":0.4,"h":0.4},"topEdge":"top","detectedType":"photo","notes":["short note"]}.'
+      : 'Detect the 4 corners [TL,TR,BR,BL] in [0..1] normalized coords tightly INSIDE the card/page edges, excluding any surrounding red leather, desk, or underlying sheets (e.g., laminated ID card on paper, or book page). Also answer "topEdge": which edge of the raw photo currently holds the TOP of the card/text ("top"|"left"|"bottom"|"right")? And "detectedType" ("id"|"doc"). Respond strictly in JSON: {"quad":[{"x":0,"y":0},{"x":1,"y":0},{"x":1,"y":1},{"x":0,"y":1}],"topEdge":"top","detectedType":"id","notes":["short note"]}.';
+
+  const customEndpoint = process.env.CLOUD_AI_ENDPOINT?.trim();
+  if (customEndpoint) {
+    const rem = remainingMs();
+    if (rem <= 150) return null;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), Math.min(2000, rem));
+    try {
+      const res = await fetch(customEndpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ imageBase64: base64, mode }),
+        signal: controller.signal,
+      });
+      if (res.ok) {
+        const json = (await res.json()) as { quad?: unknown; notes?: unknown };
+        const notes =
+          Array.isArray(json.notes) && json.notes.length > 0
+            ? json.notes.filter((n): n is string => typeof n === 'string')
+            : ['Cloud AI endpoint analysis applied'];
+        return {
+          provider: 'cloud-ai-endpoint',
+          quad: validateNormalizedQuad(json.quad),
+          notes,
+        };
+      }
+    } catch {
+      // Fall through cleanly
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
+  const geminiKey = process.env.GEMINI_API_KEY?.trim();
+  if (geminiKey) {
+    const rem = remainingMs();
+    if (rem <= 150) return null;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), Math.min(9000, rem));
+    try {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${encodeURIComponent(
+        geminiKey,
+      )}`;
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [
+            {
+              parts: [
+                { text: prompt },
+                { inline_data: { mime_type: 'image/jpeg', data: base64 } },
+              ],
+            },
+          ],
+          generationConfig: { responseMimeType: 'application/json' },
+        }),
+        signal: controller.signal,
+      });
+      if (res.ok) {
+        const data = (await res.json()) as {
+          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+        };
+        const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
+        if (text) {
+          const parsed = parseVisionJsonText(
+            text,
+            'gemini-vision',
+            'Gemini Vision document analysis applied',
+          );
+          if (parsed) return parsed;
+        }
+      }
+    } catch {
+      // Fall through cleanly
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
+  const openAiCompatibleChain: Array<{
+    provider: AiProviderName;
+    apiKey: string | undefined;
+    endpoint: string;
+    model: string;
+  }> = [
+    {
+      provider: 'openai-vision',
+      apiKey: process.env.OPENAI_API_KEY?.trim(),
+      endpoint: 'https://api.openai.com/v1/chat/completions',
+      model: 'gpt-4o-mini',
+    },
+    {
+      provider: 'openrouter-vision',
+      apiKey: process.env.OPENROUTER_API_KEY?.trim(),
+      endpoint: 'https://openrouter.ai/api/v1/chat/completions',
+      model: 'openai/gpt-4o-mini',
+    },
+    {
+      provider: 'nvidia-nim-vision',
+      apiKey: process.env.NVIDIA_API_KEY?.trim(),
+      endpoint: 'https://integrate.api.nvidia.com/v1/chat/completions',
+      model: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
+    },
+    {
+      provider: 'groq-vision',
+      apiKey: process.env.GROQ_API_KEY?.trim(),
+      endpoint: 'https://api.groq.com/openai/v1/chat/completions',
+      model: 'meta-llama/llama-4-scout-17b-16e-instruct',
+    },
+  ];
+
+  for (const candidate of openAiCompatibleChain) {
+    if (!candidate.apiKey) continue;
+    const rem = remainingMs();
+    if (rem <= 150) break;
+    const result = await callOpenAiCompatibleVision({
+      provider: candidate.provider,
+      endpoint: candidate.endpoint,
+      apiKey: candidate.apiKey,
+      model: candidate.model,
+      base64,
+      prompt,
+      timeoutMs: Math.min(2200, rem),
+    });
+    if (result) return result;
+  }
+
+  return null;
+}
+
+/**
+ * Built-in intelligent CV document/card boundary detector.
+ * Samples border color & gradient energy on a 256px-max grid to detect a document/card
+ * sitting on a contrasting surface and locates its 4 extreme corners (TL, TR, BR, BL).
+ */
+export async function detectDocumentQuad(
+  imageBuffer: Buffer,
+): Promise<{
+  quad: [NormalizedPoint, NormalizedPoint, NormalizedPoint, NormalizedPoint];
+  detectedNonFullFrame: boolean;
+}> {
+  const { data, info } = await sharp(imageBuffer)
+    .resize({ width: 240, height: 240, fit: 'inside', withoutEnlargement: true })
+    .removeAlpha()
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+
+  const w = info.width;
+  const h = info.height;
+  if (w < 16 || h < 16) {
+    return {
+      quad: [
+        { x: 0, y: 0 },
+        { x: 1, y: 0 },
+        { x: 1, y: 1 },
+        { x: 0, y: 1 },
+      ],
+      detectedNonFullFrame: false,
+    };
+  }
+
+  // Estimate outer border background color (median-like average of outer 3px ring)
+  let bgR = 0;
+  let bgG = 0;
+  let bgB = 0;
+  let bgCount = 0;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      if (x < 3 || x >= w - 3 || y < 3 || y >= h - 3) {
+        const idx = (y * w + x) * 3;
+        bgR += data[idx];
+        bgG += data[idx + 1];
+        bgB += data[idx + 2];
+        bgCount++;
+      }
+    }
+  }
+  bgR /= bgCount;
+  bgG /= bgCount;
+  bgB /= bgCount;
+  const bgLum = 0.299 * bgR + 0.587 * bgG + 0.114 * bgB;
+
+  // Grayscale + color distance from outer border
+  const lum = new Float32Array(w * h);
+  const diffFromBg = new Float32Array(w * h);
+  for (let i = 0; i < w * h; i++) {
+    const r = data[i * 3];
+    const g = data[i * 3 + 1];
+    const b = data[i * 3 + 2];
+    lum[i] = 0.299 * r + 0.587 * g + 0.114 * b;
+    diffFromBg[i] = Math.hypot(r - bgR, g - bgG, b - bgB);
+  }
+
+  // Foreground mask: pixels significantly brighter or color-distinct from border,
+  // or strong Sobel edge responses
+  const fgPoints: Array<{ x: number; y: number }> = [];
+  let borderFgCount = 0;
+  for (let y = 2; y < h - 2; y++) {
+    for (let x = 2; x < w - 2; x++) {
+      const idx = y * w + x;
+      const gx =
+        -lum[(y - 1) * w + (x - 1)] +
+        lum[(y - 1) * w + (x + 1)] -
+        2 * lum[y * w + (x - 1)] +
+        2 * lum[y * w + (x + 1)] -
+        lum[(y + 1) * w + (x - 1)] +
+        lum[(y + 1) * w + (x + 1)];
+      const gy =
+        -lum[(y - 1) * w + (x - 1)] -
+        2 * lum[(y - 1) * w + x] -
+        lum[(y - 1) * w + (x + 1)] +
+        lum[(y + 1) * w + (x - 1)] +
+        2 * lum[(y + 1) * w + x] +
+        lum[(y + 1) * w + (x + 1)];
+      const edge = Math.hypot(gx, gy);
+
+      const isDistinctFromBorder =
+        diffFromBg[idx] > 38 && (bgLum < 170 ? lum[idx] > bgLum + 22 : true);
+      if (isDistinctFromBorder || edge > 110) {
+        fgPoints.push({ x, y });
+        if (x < 6 || x >= w - 6 || y < 6 || y >= h - 6) {
+          borderFgCount++;
+        }
+      }
+    }
+  }
+
+  const areaFrac = fgPoints.length / (w * h);
+  // If foreground fills < 10% or border already has strong foreground (full-frame scan), keep full frame
+  if (areaFrac < 0.1 || areaFrac > 0.94 || borderFgCount > (w + h) * 0.45) {
+    return {
+      quad: [
+        { x: 0, y: 0 },
+        { x: 1, y: 0 },
+        { x: 1, y: 1 },
+        { x: 0, y: 1 },
+      ],
+      detectedNonFullFrame: false,
+    };
+  }
+
+  // Locate extreme corners via sum/diff projections
+  let tl = fgPoints[0];
+  let tr = fgPoints[0];
+  let br = fgPoints[0];
+  let bl = fgPoints[0];
+  let minSum = Infinity;
+  let maxSum = -Infinity;
+  let minDiff = Infinity;
+  let maxDiff = -Infinity;
+
+  for (const p of fgPoints) {
+    const s = p.x + p.y;
+    const d = p.x - p.y;
+    if (s < minSum) {
+      minSum = s;
+      tl = p;
+    }
+    if (s > maxSum) {
+      maxSum = s;
+      br = p;
+    }
+    if (d > maxDiff) {
+      maxDiff = d;
+      tr = p;
+    }
+    if (d < minDiff) {
+      minDiff = d;
+      bl = p;
+    }
+  }
+
+  const quad: [NormalizedPoint, NormalizedPoint, NormalizedPoint, NormalizedPoint] = [
+    { x: clamp(tl.x / (w - 1), 0, 1), y: clamp(tl.y / (h - 1), 0, 1) },
+    { x: clamp(tr.x / (w - 1), 0, 1), y: clamp(tr.y / (h - 1), 0, 1) },
+    { x: clamp(br.x / (w - 1), 0, 1), y: clamp(br.y / (h - 1), 0, 1) },
+    { x: clamp(bl.x / (w - 1), 0, 1), y: clamp(bl.y / (h - 1), 0, 1) },
+  ];
+
+  // Validate quad is sensible (positive area, spans at least 25% width & height)
+  const quadW = Math.max(quad[1].x - quad[0].x, quad[2].x - quad[3].x);
+  const quadH = Math.max(quad[3].y - quad[0].y, quad[2].y - quad[1].y);
+  if (quadW < 0.25 || quadH < 0.25) {
+    return {
+      quad: [
+        { x: 0, y: 0 },
+        { x: 1, y: 0 },
+        { x: 1, y: 1 },
+        { x: 0, y: 1 },
+      ],
+      detectedNonFullFrame: false,
+    };
+  }
+
+  return { quad, detectedNonFullFrame: true };
+}
+
+function isFullFrameQuad(
+  quad: [NormalizedPoint, NormalizedPoint, NormalizedPoint, NormalizedPoint],
+): boolean {
+  const eps = 0.005;
+  return (
+    Math.abs(quad[0].x) < eps &&
+    Math.abs(quad[0].y) < eps &&
+    Math.abs(quad[1].x - 1) < eps &&
+    Math.abs(quad[1].y) < eps &&
+    Math.abs(quad[2].x - 1) < eps &&
+    Math.abs(quad[2].y - 1) < eps &&
+    Math.abs(quad[3].x) < eps &&
+    Math.abs(quad[3].y - 1) < eps
+  );
+}
+
+function isValidConvexQuad(pts: Array<{ x: number; y: number }>): boolean {
+  if (pts.length !== 4) return false;
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  let area2 = 0;
+
+  for (let i = 0; i < 4; i++) {
+    const p = pts[i];
+    const q = pts[(i + 1) % 4];
+    if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) return false;
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.y > maxY) maxY = p.y;
+    area2 += p.x * q.y - q.x * p.y;
+  }
+
+  // Require positive non-degenerate area and bounding box
+  if (maxX - minX < 8 || maxY - minY < 8 || Math.abs(area2) * 0.5 < 64) {
+    return false;
+  }
+
+  // Check consistent winding (convexity, no self-intersections or collinear triplets)
+  let sign = 0;
+  for (let i = 0; i < 4; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % 4];
+    const c = pts[(i + 2) % 4];
+    const cross = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
+    if (Math.abs(cross) < 1e-3) return false;
+    const curSign = cross > 0 ? 1 : -1;
+    if (sign === 0) sign = curSign;
+    else if (sign !== curSign) return false;
+  }
+  return true;
+}
+
+/**
+ * Solves 8x8 linear system Ax = b via Gaussian elimination with partial pivoting
+ * to compute 3x3 projective homography from destination rectangle -> source quad.
+ */
+function computeHomography(
+  dstPts: Array<{ x: number; y: number }>,
+  srcPts: Array<{ x: number; y: number }>,
+): Float64Array | null {
+  const A: number[][] = [];
+  const b: number[] = [];
+
+  for (let i = 0; i < 4; i++) {
+    const u = dstPts[i].x;
+    const v = dstPts[i].y;
+    const x = srcPts[i].x;
+    const y = srcPts[i].y;
+    A.push([u, v, 1, 0, 0, 0, -x * u, -x * v]);
+    b.push(x);
+    A.push([0, 0, 0, u, v, 1, -y * u, -y * v]);
+    b.push(y);
+  }
+
+  const n = 8;
+  for (let col = 0; col < n; col++) {
+    let pivot = col;
+    let maxVal = Math.abs(A[col][col]);
+    for (let row = col + 1; row < n; row++) {
+      const val = Math.abs(A[row][col]);
+      if (val > maxVal) {
+        maxVal = val;
+        pivot = row;
+      }
+    }
+    if (maxVal < 1e-10) {
+      return null;
+    }
+    if (pivot !== col) {
+      [A[col], A[pivot]] = [A[pivot], A[col]];
+      [b[col], b[pivot]] = [b[pivot], b[col]];
+    }
+    const diag = A[col][col];
+    for (let row = col + 1; row < n; row++) {
+      const factor = A[row][col] / diag;
+      for (let j = col; j < n; j++) {
+        A[row][j] -= factor * A[col][j];
+      }
+      b[row] -= factor * b[col];
+    }
+  }
+
+  const h = new Float64Array(9);
+  for (let row = n - 1; row >= 0; row--) {
+    let sum = b[row];
+    for (let col = row + 1; col < n; col++) {
+      sum -= A[row][col] * h[col];
+    }
+    const diag = A[row][row];
+    if (Math.abs(diag) < 1e-10) return null;
+    h[row] = sum / diag;
+  }
+  h[8] = 1;
+  return h;
+}
+
+/**
+ * Applies projective perspective warp from a 4-corner normalized quad to a flat rectangle
+ * using inverse homography + bilinear interpolation.
+ */
+export async function warpPerspectiveQuad(
+  imageBuffer: Buffer,
+  quad: [NormalizedPoint, NormalizedPoint, NormalizedPoint, NormalizedPoint],
+): Promise<Buffer> {
+  if (isFullFrameQuad(quad)) {
+    return imageBuffer;
+  }
+
+  const { data, info } = await sharp(imageBuffer)
+    .ensureAlpha()
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+
+  const srcW = info.width;
+  const srcH = info.height;
+  const ch = 4;
+
+  const srcPts = quad.map((p) => ({
+    x: clamp(p.x, 0, 1) * (srcW - 1),
+    y: clamp(p.y, 0, 1) * (srcH - 1),
+  }));
+
+  if (!isValidConvexQuad(srcPts)) {
+    return imageBuffer;
+  }
+
+  const topW = Math.hypot(srcPts[1].x - srcPts[0].x, srcPts[1].y - srcPts[0].y);
+  const botW = Math.hypot(srcPts[2].x - srcPts[3].x, srcPts[2].y - srcPts[3].y);
+  const leftH = Math.hypot(srcPts[3].x - srcPts[0].x, srcPts[3].y - srcPts[0].y);
+  const rightH = Math.hypot(srcPts[2].x - srcPts[1].x, srcPts[2].y - srcPts[1].y);
+
+  const outW = Math.max(32, Math.min(srcW * 2, Math.round((topW + botW) / 2)));
+  const outH = Math.max(32, Math.min(srcH * 2, Math.round((leftH + rightH) / 2)));
+
+  const dstPts = [
+    { x: 0, y: 0 },
+    { x: outW - 1, y: 0 },
+    { x: outW - 1, y: outH - 1 },
+    { x: 0, y: outH - 1 },
+  ];
+
+  const H = computeHomography(dstPts, srcPts);
+  if (!H) {
+    return imageBuffer;
+  }
+  const out = Buffer.allocUnsafe(outW * outH * ch);
+
+  for (let v = 0; v < outH; v++) {
+    const h0v = H[1] * v + H[2];
+    const h3v = H[4] * v + H[5];
+    const h6v = H[7] * v + H[8];
+    const rowOffset = v * outW * ch;
+
+    for (let u = 0; u < outW; u++) {
+      const denom = H[6] * u + h6v;
+      if (Math.abs(denom) < 1e-8) {
+        return imageBuffer;
+      }
+      const sx = (H[0] * u + h0v) / denom;
+      const sy = (H[3] * u + h3v) / denom;
+      if (!Number.isFinite(sx) || !Number.isFinite(sy)) {
+        return imageBuffer;
+      }
+
+      const x0 = Math.floor(sx);
+      const y0 = Math.floor(sy);
+      const fx = sx - x0;
+      const fy = sy - y0;
+
+      const cx0 = x0 < 0 ? 0 : x0 >= srcW ? srcW - 1 : x0;
+      const cx1 = x0 + 1 < 0 ? 0 : x0 + 1 >= srcW ? srcW - 1 : x0 + 1;
+      const cy0 = y0 < 0 ? 0 : y0 >= srcH ? srcH - 1 : y0;
+      const cy1 = y0 + 1 < 0 ? 0 : y0 + 1 >= srcH ? srcH - 1 : y0 + 1;
+
+      const i00 = (cy0 * srcW + cx0) * ch;
+      const i10 = (cy0 * srcW + cx1) * ch;
+      const i01 = (cy1 * srcW + cx0) * ch;
+      const i11 = (cy1 * srcW + cx1) * ch;
+
+      const w00 = (1 - fx) * (1 - fy);
+      const w10 = fx * (1 - fy);
+      const w01 = (1 - fx) * fy;
+      const w11 = fx * fy;
+
+      const dstIdx = rowOffset + u * ch;
+      out[dstIdx] = Math.round(
+        data[i00] * w00 + data[i10] * w10 + data[i01] * w01 + data[i11] * w11,
+      );
+      out[dstIdx + 1] = Math.round(
+        data[i00 + 1] * w00 + data[i10 + 1] * w10 + data[i01 + 1] * w01 + data[i11 + 1] * w11,
+      );
+      out[dstIdx + 2] = Math.round(
+        data[i00 + 2] * w00 + data[i10 + 2] * w10 + data[i01 + 2] * w01 + data[i11 + 2] * w11,
+      );
+      out[dstIdx + 3] = Math.round(
+        data[i00 + 3] * w00 + data[i10 + 3] * w10 + data[i01 + 3] * w01 + data[i11 + 3] * w11,
+      );
+    }
+  }
+
+  return sharp(out, { raw: { width: outW, height: outH, channels: 4 } })
+    .png()
+    .toBuffer();
+}
+
+/**
+ * Detects a small photo sitting inside a predominantly blank white scanner bed (>65% white).
+ */
+export async function detectPhotoInBlankScan(
+  imageBuffer: Buffer,
+): Promise<CropRect | null> {
+  const { data, info } = await sharp(imageBuffer)
+    .resize({ width: 240, height: 240, fit: 'inside', withoutEnlargement: true })
+    .removeAlpha()
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+
+  const w = info.width;
+  const h = info.height;
+  if (w < 20 || h < 20) return null;
+
+  const total = w * h;
+  let whiteCount = 0;
+  const rowFg = new Uint16Array(h);
+  const colFg = new Uint16Array(w);
+
+  for (let y = 2; y < h - 2; y++) {
+    for (let x = 2; x < w - 2; x++) {
+      const idx = (y * w + x) * 3;
+      const r = data[idx];
+      const g = data[idx + 1];
+      const b = data[idx + 2];
+      const minC = Math.min(r, g, b);
+      const maxC = Math.max(r, g, b);
+      if (r > 235 && g > 235 && b > 235) {
+        whiteCount++;
+      }
+      if (minC < 224 || maxC - minC > 18) {
+        rowFg[y]++;
+        colFg[x]++;
+      }
+    }
+  }
+
+  if (whiteCount / total <= 0.6) {
+    return null;
+  }
+
+  let minX = w;
+  let maxX = -1;
+  let minY = h;
+  let maxY = -1;
+  for (let x = 2; x < w - 2; x++) {
+    if (colFg[x] >= 4) {
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+    }
+  }
+  for (let y = 2; y < h - 2; y++) {
+    if (rowFg[y] >= 4) {
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+  }
+
+  if (maxX <= minX || maxY <= minY) return null;
+
+  const cw = (maxX - minX + 1) / w;
+  const ch = (maxY - minY + 1) / h;
+  const area = cw * ch;
+  if (cw < 0.08 || ch < 0.08 || area < 0.025 || area > 0.8) {
+    return null;
+  }
+
+  return {
+    x: clamp(minX / w, 0, 0.95),
+    y: clamp(minY / h, 0, 0.95),
+    w: clamp(cw, 0.05, 1 - minX / w),
+    h: clamp(ch, 0.05, 1 - minY / h),
+  };
+}
+
+/**
+ * Uneven illumination / shadow removal + document mode rendering (color-preserve, grayscale, bw-binarized).
+ * Uses a multi-scale morphological background surface estimate + illumination division so shadows disappear
+ * and white paper lifts cleanly to #FFFFFF while ink, stamps, and signatures stay sharp and vivid.
+ */
+async function applyDocumentEnhancement(
+  imageBuffer: Buffer,
+  deshadow: number,
+  docMode: PipelineRecipe['docMode'],
+  disableWhiteSnap = false,
+): Promise<Buffer> {
+  const { data, info } = await sharp(imageBuffer)
+    .removeAlpha()
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+
+  const w = info.width;
+  const h = info.height;
+
+  // Step 1: Estimate local background illumination on a compact grid
+  const bgScale = Math.max(1, Math.floor(Math.max(w, h) / 160));
+  const gw = Math.max(8, Math.round(w / bgScale));
+  const gh = Math.max(8, Math.round(h / bgScale));
+
+  const smallBuf = await sharp(data, { raw: { width: w, height: h, channels: 3 } })
+    .resize(gw, gh, { fit: 'fill', kernel: 'cubic' })
+    .raw()
+    .toBuffer();
+
+  // Morphological dilation (max filter) with radius 6 on the small grid removes dark text strokes
+  // while keeping smooth lighting/shadow gradients intact, then smooth with blur.
+  const rad = 6;
+  const dilated = new Uint8Array(gw * gh * 3);
+  for (let y = 0; y < gh; y++) {
+    for (let x = 0; x < gw; x++) {
+      let maxR = 0;
+      let maxG = 0;
+      let maxB = 0;
+      const y0 = Math.max(0, y - rad);
+      const y1 = Math.min(gh - 1, y + rad);
+      const x0 = Math.max(0, x - rad);
+      const x1 = Math.min(gw - 1, x + rad);
+      for (let yy = y0; yy <= y1; yy++) {
+        for (let xx = x0; xx <= x1; xx++) {
+          const idx = (yy * gw + xx) * 3;
+          if (smallBuf[idx] > maxR) maxR = smallBuf[idx];
+          if (smallBuf[idx + 1] > maxG) maxG = smallBuf[idx + 1];
+          if (smallBuf[idx + 2] > maxB) maxB = smallBuf[idx + 2];
+        }
+      }
+      const outIdx = (y * gw + x) * 3;
+      dilated[outIdx] = maxR;
+      dilated[outIdx + 1] = maxG;
+      dilated[outIdx + 2] = maxB;
+    }
+  }
+
+  // Smooth the dilated background surface and upsample smoothly back to W x H
+  const bgSurface = await sharp(Buffer.from(dilated), {
+    raw: { width: gw, height: gh, channels: 3 },
+  })
+    .blur(2.8)
+    .resize(w, h, { fit: 'fill', kernel: 'cubic' })
+    .raw()
+    .toBuffer();
+
+  const out = Buffer.allocUnsafe(w * h * 3);
+  const strength = clamp(deshadow, 0, 100) / 100;
+
+  for (let i = 0; i < w * h; i++) {
+    const idx = i * 3;
+    let r = data[idx];
+    let g = data[idx + 1];
+    let b = data[idx + 2];
+
+    if (strength > 0) {
+      const br = Math.max(24, bgSurface[idx]);
+      const bg = Math.max(24, bgSurface[idx + 1]);
+      const bb = Math.max(24, bgSurface[idx + 2]);
+
+      const divR = Math.min(255, (r / br) * 255);
+      const divG = Math.min(255, (g / bg) * 255);
+      const divB = Math.min(255, (b / bb) * 255);
+
+      r = Math.round(r * (1 - strength) + divR * strength);
+      g = Math.round(g * (1 - strength) + divG * strength);
+      b = Math.round(b * (1 - strength) + divB * strength);
+    }
+
+    if (docMode === 'color-preserve') {
+      // Lift soft paper cast to crisp #FFFFFF for docs (disabled for IDs to preserve pastel security patterns)
+      const maxC = Math.max(r, g, b);
+      const minC = Math.min(r, g, b);
+      const chroma = maxC - minC;
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      if (!disableWhiteSnap && lum > 204 && chroma < 28) {
+        const snap = clamp((lum - 204) / 30, 0, 1);
+        r = Math.round(r + (255 - r) * snap);
+        g = Math.round(g + (255 - g) * snap);
+        b = Math.round(b + (255 - b) * snap);
+      } else if (!disableWhiteSnap && lum < 135 && chroma < 32 && strength > 0.3) {
+        // Gently deepen neutral dark ink for print-ready contrast
+        const inkFactor = 0.88;
+        r = Math.round(r * inkFactor);
+        g = Math.round(g * inkFactor);
+        b = Math.round(b * inkFactor);
+      }
+      out[idx] = clamp(r, 0, 255);
+      out[idx + 1] = clamp(g, 0, 255);
+      out[idx + 2] = clamp(b, 0, 255);
+    } else {
+      // Grayscale luminance
+      let lum = Math.round(0.299 * r + 0.587 * g + 0.114 * b);
+      if (docMode === 'grayscale' && lum > 206) {
+        const snap = clamp((lum - 206) / 30, 0, 1);
+        lum = Math.round(lum + (255 - lum) * snap);
+      }
+      out[idx] = lum;
+      out[idx + 1] = lum;
+      out[idx + 2] = lum;
+    }
+  }
+
+  if (docMode === 'bw-binarized') {
+    // Fast 2D integral image adaptive thresholding
+    const integral = new Float64Array((w + 1) * (h + 1));
+    for (let y = 0; y < h; y++) {
+      let rowSum = 0;
+      for (let x = 0; x < w; x++) {
+        rowSum += out[(y * w + x) * 3];
+        integral[(y + 1) * (w + 1) + (x + 1)] =
+          integral[y * (w + 1) + (x + 1)] + rowSum;
+      }
+    }
+
+    const winRad = Math.max(8, Math.min(40, Math.round(Math.min(w, h) / 28)));
+    for (let y = 0; y < h; y++) {
+      const y0 = Math.max(0, y - winRad);
+      const y1 = Math.min(h - 1, y + winRad);
+      for (let x = 0; x < w; x++) {
+        const x0 = Math.max(0, x - winRad);
+        const x1 = Math.min(w - 1, x + winRad);
+        const area = (x1 - x0 + 1) * (y1 - y0 + 1);
+        const sum =
+          integral[(y1 + 1) * (w + 1) + (x1 + 1)] -
+          integral[y0 * (w + 1) + (x1 + 1)] -
+          integral[(y1 + 1) * (w + 1) + x0] +
+          integral[y0 * (w + 1) + x0];
+        const localMean = sum / area;
+        const idx = (y * w + x) * 3;
+        const val = out[idx];
+        // Ink is noticeably darker than local paper mean (or absolute dark)
+        const bin = val < localMean - 14 || val < 110 ? 0 : 255;
+        out[idx] = bin;
+        out[idx + 1] = bin;
+        out[idx + 2] = bin;
+      }
+    }
+  }
+
+  return sharp(out, { raw: { width: w, height: h, channels: 3 } })
+    .png()
+    .toBuffer();
+}
+
+/**
+ * Intelligent portrait background cleanup & solid-color replacement
+ * ('white' | 'light-gray' | 'passport-blue').
+ * Clusters top/side border colors + protects head/torso silhouette (guided by optional faceBox)
+ * + edge-aware flood-fill + soft alpha feathering.
+ */
+async function applyPortraitBgReplacement(
+  imageBuffer: Buffer,
+  bgChoice: Exclude<PipelineRecipe['aiBgReplace'], undefined | 'none'>,
+  faceBox?: CropRect,
+): Promise<Buffer> {
+  const targetRgb: [number, number, number] =
+    bgChoice === 'white'
+      ? [255, 255, 255]
+      : bgChoice === 'light-gray'
+        ? [241, 245, 249]
+        : [185, 220, 250]; // clean studio passport blue (stays distinctly blue under exposure lift)
+
+  const { data, info } = await sharp(imageBuffer)
+    .removeAlpha()
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+
+  const w = info.width;
+  const h = info.height;
+
+  // Studio-quality neural portrait background removal in production (when image >= 260px)
+  if (!process.env.VITEST && w >= 260) {
+    try {
+      const { removeBackground } = await import('@imgly/background-removal-node');
+      const inputBlob = new Blob([new Uint8Array(imageBuffer)], { type: 'image/png' });
+      const fgBlob = await removeBackground(inputBlob, {
+        model: 'small',
+        output: { format: 'image/png' },
+      });
+      const fgPng = Buffer.from(await fgBlob.arrayBuffer());
+      const { data: fgRaw, info: fgInfo } = await sharp(fgPng)
+        .ensureAlpha()
+        .raw()
+        .toBuffer({ resolveWithObject: true });
+
+      const fw = fgInfo.width;
+      const fh = fgInfo.height;
+      const topTrimY = Math.floor(fh * 0.02);
+
+      // Suppress colored wall fringe/halo on semi-transparent edges & clean tiny top-2% edge specks
+      for (let y = 0; y < fh; y++) {
+        for (let x = 0; x < fw; x++) {
+          const pIdx = (y * fw + x) * 4;
+          const alpha = fgRaw[pIdx + 3];
+          if (y < topTrimY && alpha < 110) {
+            fgRaw[pIdx + 3] = 0;
+            continue;
+          }
+          if (alpha > 20 && alpha < 235) {
+            const r = fgRaw[pIdx];
+            const g = fgRaw[pIdx + 1];
+            const b = fgRaw[pIdx + 2];
+            const lum = Math.round(0.299 * r + 0.587 * g + 0.114 * b);
+            // Desaturate pink/magenta or strong color cast in semi-transparent hair/shoulder fringe
+            const edgeBlend = clamp((235 - alpha) / 215, 0.25, 0.9);
+            fgRaw[pIdx] = Math.round(r * (1 - edgeBlend) + lum * edgeBlend);
+            fgRaw[pIdx + 1] = Math.round(g * (1 - edgeBlend) + lum * edgeBlend);
+            fgRaw[pIdx + 2] = Math.round(b * (1 - edgeBlend) + lum * edgeBlend);
+          }
+        }
+      }
+
+      return await sharp(fgRaw, { raw: { width: fw, height: fh, channels: 4 } })
+        .flatten({ background: { r: targetRgb[0], g: targetRgb[1], b: targetRgb[2] } })
+        .png()
+        .toBuffer();
+    } catch {
+      // Fall through cleanly to built-in CV flood-fill segmentation
+    }
+  }
+
+  // Work on <= 320px mask for smooth, fast segmentation
+  const { data: small, info: sInfo } = await sharp(data, {
+    raw: { width: w, height: h, channels: 3 },
+  })
+    .resize({ width: 320, height: 320, fit: 'inside', withoutEnlargement: true })
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+
+  const sw = sInfo.width;
+  const sh = sInfo.height;
+
+  // Collect outer top, left, and upper-right border color samples and cluster into up to 3 dominant BG colors
+  const borderSamples: Array<[number, number, number]> = [];
+  for (let y = 0; y < Math.floor(sh * 0.72); y++) {
+    for (let x = 0; x < sw; x++) {
+      if (y < 5 || x < 5 || x >= sw - 5) {
+        const idx = (y * sw + x) * 3;
+        borderSamples.push([small[idx], small[idx + 1], small[idx + 2]]);
+      }
+    }
+  }
+
+  const centroids: Array<[number, number, number]> = [];
+  for (const s of borderSamples) {
+    let matched = false;
+    for (const c of centroids) {
+      if (Math.hypot(s[0] - c[0], s[1] - c[1], s[2] - c[2]) < 45) {
+        c[0] = c[0] * 0.85 + s[0] * 0.15;
+        c[1] = c[1] * 0.85 + s[1] * 0.15;
+        c[2] = c[2] * 0.85 + s[2] * 0.15;
+        matched = true;
+        break;
+      }
+    }
+    if (!matched && centroids.length < 3) {
+      centroids.push([s[0], s[1], s[2]]);
+    }
+  }
+  if (centroids.length === 0) {
+    centroids.push([255, 255, 255]);
+  }
+
+  const minDistToBgClusters = (r: number, g: number, b: number) => {
+    let best = Infinity;
+    for (const c of centroids) {
+      const d = Math.hypot(r - c[0], g - c[1], b - c[2]);
+      if (d < best) best = d;
+    }
+    return best;
+  };
+
+  // Protected head/hair + torso silhouette
+  const headCx = faceBox ? faceBox.x + faceBox.w / 2 : 0.5;
+  const headCy = faceBox ? faceBox.y + faceBox.h / 2 : 0.38;
+  const headRx = faceBox ? Math.max(0.16, faceBox.w * 0.7) : 0.22;
+  const headRy = faceBox ? Math.max(0.2, faceBox.h * 0.82) : 0.26;
+  const torsoRx = faceBox ? Math.max(0.26, faceBox.w * 1.45) : 0.34;
+  const torsoTop = Math.min(0.85, headCy + headRy * 0.45);
+
+  const isInsideProtectedSubject = (px: number, py: number): boolean => {
+    const u = px / sw;
+    const v = py / sh;
+    const hnx = (u - headCx) / headRx;
+    const hny = (v - headCy) / headRy;
+    if (hnx * hnx + hny * hny < 1.0) return true;
+    if (v >= torsoTop) {
+      const tny = (v - (torsoTop + 0.35)) / 0.42;
+      const tnx = (u - headCx) / torsoRx;
+      if (tnx * tnx + tny * tny < 1.0) return true;
+    }
+    return false;
+  };
+
+  // Flood fill from top/side border pixels within cluster tolerance, guarding head/torso silhouette
+  const isBg = new Uint8Array(sw * sh);
+  const visited = new Uint8Array(sw * sh);
+  const queue = new Int32Array(sw * sh);
+  let head = 0;
+  let tail = 0;
+
+  const trySeed = (x: number, y: number) => {
+    const pos = y * sw + x;
+    if (visited[pos] || isInsideProtectedSubject(x, y)) return;
+    const idx = pos * 3;
+    if (minDistToBgClusters(small[idx], small[idx + 1], small[idx + 2]) < 68) {
+      visited[pos] = 1;
+      isBg[pos] = 1;
+      queue[tail++] = pos;
+    }
+  };
+
+  for (let x = 0; x < sw; x++) trySeed(x, 0);
+  for (let y = 0; y < Math.floor(sh * 0.85); y++) {
+    trySeed(0, y);
+    trySeed(sw - 1, y);
+  }
+
+  const dirs = [-1, 1, -sw, sw];
+  while (head < tail) {
+    const pos = queue[head++];
+    const x = pos % sw;
+    const y = (pos - x) / sw;
+    const baseIdx = pos * 3;
+
+    if (isInsideProtectedSubject(x, y)) continue;
+
+    for (const d of dirs) {
+      const npos = pos + d;
+      if (npos < 0 || npos >= sw * sh || visited[npos]) continue;
+      const nx2 = npos % sw;
+      if (Math.abs(nx2 - x) > 1) continue;
+      const ny2 = (npos - nx2) / sw;
+      if (isInsideProtectedSubject(nx2, ny2)) continue;
+
+      const nIdx = npos * 3;
+      const distToGlobal = minDistToBgClusters(small[nIdx], small[nIdx + 1], small[nIdx + 2]);
+      const distToNeighbor = Math.hypot(
+        small[nIdx] - small[baseIdx],
+        small[nIdx + 1] - small[baseIdx + 1],
+        small[nIdx + 2] - small[baseIdx + 2],
+      );
+
+      if (distToGlobal < 68 && distToNeighbor < 28) {
+        visited[npos] = 1;
+        isBg[npos] = 1;
+        queue[tail++] = npos;
+      }
+    }
+  }
+
+  // Convert to foreground alpha (255 = foreground, 0 = background), blur slightly for soft edges
+  const fgMask = Buffer.allocUnsafe(sw * sh);
+  for (let i = 0; i < sw * sh; i++) {
+    fgMask[i] = isBg[i] ? 0 : 255;
+  }
+
+  const { data: upsampledAlpha, info: alphaInfo } = await sharp(fgMask, {
+    raw: { width: sw, height: sh, channels: 1 },
+  })
+    .blur(1.2)
+    .resize(w, h, { fit: 'fill', kernel: 'cubic' })
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+
+  const alphaChannels = alphaInfo.channels;
+  const out = Buffer.allocUnsafe(w * h * 3);
+  for (let i = 0; i < w * h; i++) {
+    const a = upsampledAlpha[i * alphaChannels] / 255;
+    const idx = i * 3;
+    out[idx] = Math.round(data[idx] * a + targetRgb[0] * (1 - a));
+    out[idx + 1] = Math.round(data[idx + 1] * a + targetRgb[1] * (1 - a));
+    out[idx + 2] = Math.round(data[idx + 2] * a + targetRgb[2] * (1 - a));
+  }
+
+  return sharp(out, { raw: { width: w, height: h, channels: 3 } })
+    .png()
+    .toBuffer();
+}
+
+/**
+ * Applies exposure, brightness, contrast, saturation, warmth, and AI tone auto-levels in raw RGB.
+ */
+async function applyToneAndColor(
+  imageBuffer: Buffer,
+  recipe: PipelineRecipe,
+): Promise<Buffer> {
+  const needsTone =
+    recipe.brightness !== 0 ||
+    recipe.contrast !== 0 ||
+    recipe.exposure !== 0 ||
+    recipe.saturation !== 0 ||
+    recipe.warmth !== 0 ||
+    recipe.aiEnhance;
+
+  if (!needsTone && recipe.sharpen === 0) {
+    return imageBuffer;
+  }
+
+  let current = imageBuffer;
+
+  if (needsTone) {
+    const { data, info } = await sharp(current)
+      .removeAlpha()
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+
+    const w = info.width;
+    const h = info.height;
+    const total = w * h;
+
+    // Optional AI auto-levels percentile stretch
+    let lowCut = 0;
+    let highCut = 255;
+    if (recipe.aiEnhance) {
+      const hist = new Uint32Array(256);
+      for (let i = 0; i < total; i++) {
+        const idx = i * 3;
+        const lum = Math.round(0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2]);
+        hist[clamp(lum, 0, 255)]++;
+      }
+      const targetLow = total * 0.01;
+      const targetHigh = total * 0.99;
+      let acc = 0;
+      for (let v = 0; v < 256; v++) {
+        acc += hist[v];
+        if (acc >= targetLow) {
+          lowCut = v;
+          break;
+        }
+      }
+      acc = 0;
+      for (let v = 0; v < 256; v++) {
+        acc += hist[v];
+        if (acc >= targetHigh) {
+          highCut = v;
+          break;
+        }
+      }
+      // Keep gentle so we don't crush shadows or clip highlights
+      lowCut = Math.min(28, lowCut);
+      highCut = Math.max(225, highCut);
+    }
+
+    const expGain = Math.pow(2, recipe.exposure / 55);
+    const brightOffset = (recipe.brightness / 100) * 65;
+    const contrastFactor = Math.pow((100 + recipe.contrast) / 100, 1.35);
+    const satFactor = clamp(1 + recipe.saturation / 100, 0, 2.2);
+    const warmShift = (recipe.warmth / 100) * 28;
+    const stretchScale = highCut > lowCut ? 255 / (highCut - lowCut) : 1;
+
+    const out = Buffer.allocUnsafe(total * 3);
+    for (let i = 0; i < total; i++) {
+      const idx = i * 3;
+      let r = data[idx];
+      let g = data[idx + 1];
+      let b = data[idx + 2];
+
+      if (recipe.aiEnhance && stretchScale > 1.01) {
+        r = (r - lowCut) * stretchScale;
+        g = (g - lowCut) * stretchScale;
+        b = (b - lowCut) * stretchScale;
+      }
+
+      // Gentle studio fill-light lift on dim/midtone regions for AI-enhanced photos
+      if (recipe.aiEnhance && recipe.mode === 'photo') {
+        const lift = (v: number) => {
+          const nv = clamp(v / 255, 0, 1);
+          const lifted = Math.pow(nv, 0.88) * 255;
+          return v * 0.45 + lifted * 0.55;
+        };
+        r = lift(r);
+        g = lift(g);
+        b = lift(b);
+      }
+
+      // Exposure & brightness
+      r = r * expGain + brightOffset;
+      g = g * expGain + brightOffset;
+      b = b * expGain + brightOffset;
+
+      // Contrast around mid-gray 128
+      r = (r - 128) * contrastFactor + 128;
+      g = (g - 128) * contrastFactor + 128;
+      b = (b - 128) * contrastFactor + 128;
+
+      // Warmth
+      if (warmShift !== 0) {
+        r += warmShift;
+        b -= warmShift;
+      }
+
+      // Saturation
+      if (satFactor !== 1) {
+        const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+        r = lum + (r - lum) * satFactor;
+        g = lum + (g - lum) * satFactor;
+        b = lum + (b - lum) * satFactor;
+      }
+
+      out[idx] = clamp(Math.round(r), 0, 255);
+      out[idx + 1] = clamp(Math.round(g), 0, 255);
+      out[idx + 2] = clamp(Math.round(b), 0, 255);
+    }
+
+    current = await sharp(out, { raw: { width: w, height: h, channels: 3 } })
+      .png()
+      .toBuffer();
+  }
+
+  // Sharpening
+  const effectiveSharpen = recipe.aiEnhance ? Math.max(recipe.sharpen, 18) : recipe.sharpen;
+  if (effectiveSharpen > 0) {
+    const sigma = 0.5 + (effectiveSharpen / 100) * 1.4;
+    current = await sharp(current).sharpen({ sigma, m1: 0.5, m2: 1.8 }).png().toBuffer();
+  }
+
+  return current;
+}
+
+/**
+ * Fast built-in CV heuristic to classify content ('doc' | 'id' | 'photo')
+ * and detect sideways 90° text/page orientation using projection profile variance.
+ */
+export async function detectAutoOrientationAndType(
+  imageBuffer: Buffer,
+): Promise<{ detectedType: 'doc' | 'id' | 'photo'; detectedRotate90: 0 | 90 | 180 | 270 }> {
+  const { data, info } = await sharp(imageBuffer)
+    .resize({ width: 180, height: 180, fit: 'inside', withoutEnlargement: true })
+    .removeAlpha()
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+
+  const w = info.width;
+  const h = info.height;
+  if (w < 16 || h < 16) {
+    return { detectedType: 'doc', detectedRotate90: 0 };
+  }
+
+  const rowMeans = new Float64Array(h);
+  const colMeans = new Float64Array(w);
+  let skinCount = 0;
+  let colorCount = 0;
+  let centerTotal = 0;
+
+  const cx0 = Math.floor(w * 0.25);
+  const cx1 = Math.ceil(w * 0.75);
+  const cy0 = Math.floor(h * 0.2);
+  const cy1 = Math.ceil(h * 0.8);
+
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const idx = (y * w + x) * 3;
+      const r = data[idx];
+      const g = data[idx + 1];
+      const b = data[idx + 2];
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      rowMeans[y] += lum;
+      colMeans[x] += lum;
+
+      if (Math.max(r, g, b) - Math.min(r, g, b) > 22) {
+        colorCount++;
+      }
+
+      if (x >= cx0 && x < cx1 && y >= cy0 && y < cy1) {
+        centerTotal++;
+        if (r > 95 && g > 40 && b > 20 && r > g && r > b && r - Math.min(g, b) > 15) {
+          skinCount++;
+        }
+      }
+    }
+  }
+
+  for (let y = 0; y < h; y++) rowMeans[y] /= w;
+  for (let x = 0; x < w; x++) colMeans[x] /= h;
+
+  const diffEnergy = (arr: Float64Array) => {
+    let sum = 0;
+    for (let i = 1; i < arr.length; i++) {
+      sum += Math.abs(arr[i] - arr[i - 1]);
+    }
+    return sum / Math.max(1, arr.length - 1);
+  };
+
+  const rowDiff = diffEnergy(rowMeans);
+  const colDiff = diffEnergy(colMeans);
+
+  // Sideways text lines create much higher column-to-column high-frequency transitions
+  // than row-to-row transitions (while ignoring smooth left-right illumination shadows).
+  let detectedRotate90: 0 | 90 | 180 | 270 = 0;
+  if (colDiff > rowDiff * 1.65 && colDiff > 1.8) {
+    detectedRotate90 = 90;
+  }
+
+  const origMeta = await sharp(imageBuffer).metadata();
+  const ow = origMeta.width ?? w;
+  const oh = origMeta.height ?? h;
+  const aspect = Math.max(ow, oh) / Math.max(1, Math.min(ow, oh));
+  const skinRatio = skinCount / Math.max(1, centerTotal);
+  const colorRatio = colorCount / (w * h);
+
+  let detectedType: 'doc' | 'id' | 'photo' = 'doc';
+  if (skinRatio > 0.18 && colorRatio > 0.22) {
+    detectedType = 'photo';
+  } else if (Math.abs(aspect - 1.585) < 0.2 && colorRatio > 0.08) {
+    detectedType = 'id';
+  }
+
+  return { detectedType, detectedRotate90 };
+}
+
+/**
+ * Splits a 2-in-1 capture into two separate PNG buffers (`[side1, side2]`).
+ */
+export async function splitImageBuffer(
+  imageBuffer: Buffer,
+  direction: 'auto' | 'horizontal' | 'vertical' = 'auto',
+): Promise<[Buffer, Buffer]> {
+  const baseline = await sharp(imageBuffer)
+    .rotate()
+    .toColorspace('srgb')
+    .flatten({ background: '#ffffff' })
+    .png()
+    .toBuffer();
+
+  const meta = await sharp(baseline).metadata();
+  const w = meta.width ?? 1;
+  const h = meta.height ?? 1;
+  if (w < 4 || h < 4) {
+    return [baseline, baseline];
+  }
+
+  let chosen: 'horizontal' | 'vertical';
+  if (direction === 'horizontal' || direction === 'vertical') {
+    chosen = direction;
+  } else {
+    // Analyze central horizontal vs vertical band uniformity on a compact grid
+    const { data, info } = await sharp(baseline)
+      .resize({ width: 160, height: 160, fit: 'inside', withoutEnlargement: true })
+      .removeAlpha()
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+
+    const sw = info.width;
+    const sh = info.height;
+
+    const bandEdgeEnergy = (isHorizontalSplit: boolean) => {
+      let sum = 0;
+      let count = 0;
+      if (isHorizontalSplit) {
+        const y0 = Math.floor(sh * 0.44);
+        const y1 = Math.ceil(sh * 0.56);
+        for (let y = y0; y < y1; y++) {
+          for (let x = 1; x < sw; x++) {
+            const i1 = (y * sw + x) * 3;
+            const i0 = (y * sw + x - 1) * 3;
+            sum += Math.abs(data[i1] - data[i0]) + Math.abs(data[i1 + 1] - data[i0 + 1]);
+            count++;
+          }
+        }
+      } else {
+        const x0 = Math.floor(sw * 0.44);
+        const x1 = Math.ceil(sw * 0.56);
+        for (let y = 1; y < sh; y++) {
+          for (let x = x0; x < x1; x++) {
+            const i1 = (y * sw + x) * 3;
+            const i0 = ((y - 1) * sw + x) * 3;
+            sum += Math.abs(data[i1] - data[i0]) + Math.abs(data[i1 + 1] - data[i0 + 1]);
+            count++;
+          }
+        }
+      }
+      return sum / Math.max(1, count);
+    };
+
+    const horizEnergy = bandEdgeEnergy(true);
+    const vertEnergy = bandEdgeEnergy(false);
+    if (Math.abs(horizEnergy - vertEnergy) > 3) {
+      chosen = horizEnergy <= vertEnergy ? 'horizontal' : 'vertical';
+    } else {
+      chosen = w > h ? 'vertical' : 'horizontal';
+    }
+  }
+
+  if (chosen === 'horizontal') {
+    const topH = Math.max(1, Math.floor(h / 2));
+    const botH = Math.max(1, h - topH);
+    const side1 = await sharp(baseline)
+      .extract({ left: 0, top: 0, width: w, height: topH })
+      .png()
+      .toBuffer();
+    const side2 = await sharp(baseline)
+      .extract({ left: 0, top: topH, width: w, height: botH })
+      .png()
+      .toBuffer();
+    return [side1, side2];
+  }
+
+  const leftW = Math.max(1, Math.floor(w / 2));
+  const rightW = Math.max(1, w - leftW);
+  const side1 = await sharp(baseline)
+    .extract({ left: 0, top: 0, width: leftW, height: h })
+    .png()
+    .toBuffer();
+  const side2 = await sharp(baseline)
+    .extract({ left: leftW, top: 0, width: rightW, height: h })
+    .png()
+    .toBuffer();
+  return [side1, side2];
+}
+
+async function applyRedactionsAndWatermark(
+  imageBuffer: Buffer,
+  width: number,
+  height: number,
+  redactions: PipelineRecipe['redactions'],
+  watermark: PipelineRecipe['watermark'],
+): Promise<Buffer> {
+  const hasRedactions = Array.isArray(redactions) && redactions.length > 0;
+  const hasWatermark = Boolean(watermark && watermark !== 'none');
+  if (!hasRedactions && !hasWatermark) {
+    return imageBuffer;
+  }
+
+  const svgParts: string[] = [];
+
+  if (hasRedactions && redactions) {
+    for (const r of redactions) {
+      const rx = Math.round(clamp(r.x, 0, 1) * width);
+      const ry = Math.round(clamp(r.y, 0, 1) * height);
+      const rw = Math.max(2, Math.round(clamp(r.w, 0, 1) * width));
+      const rh = Math.max(2, Math.round(clamp(r.h, 0, 1) * height));
+      svgParts.push(`<rect x="${rx}" y="${ry}" width="${rw}" height="${rh}" fill="#0F172A" />`);
+    }
+  }
+
+  if (hasWatermark && watermark && watermark !== 'none') {
+    const label =
+      watermark === 'copy-only'
+        ? 'COPY ONLY'
+        : watermark === 'self-attested'
+          ? 'SELF-ATTESTED'
+          : 'DRAFT';
+    const fontSize = Math.max(22, Math.round(Math.min(width, height) * 0.085));
+    const cx = Math.round(width / 2);
+    const cy = Math.round(height / 2);
+    svgParts.push(
+      `<g transform="translate(${cx}, ${cy}) rotate(-32)">` +
+        `<rect x="${-fontSize * 4.2}" y="${-fontSize * 0.9}" width="${fontSize * 8.4}" height="${
+          fontSize * 1.65
+        }" rx="8" fill="none" stroke="rgba(15, 23, 42, 0.24)" stroke-width="${Math.max(
+          2,
+          Math.round(fontSize * 0.08),
+        )}" />` +
+        `<text x="0" y="${Math.round(fontSize * 0.32)}" text-anchor="middle" font-family="Arial, sans-serif" font-weight="bold" font-size="${fontSize}" letter-spacing="4" fill="rgba(15, 23, 42, 0.24)">${label}</text>` +
+        `</g>`,
+    );
+  }
+
+  const overlaySvg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">${svgParts.join(
+    '',
+  )}</svg>`;
+
+  return sharp(imageBuffer)
+    .composite([{ input: Buffer.from(overlaySvg), left: 0, top: 0 }])
+    .png()
+    .toBuffer();
+}
+
+/**
+ * Processes a single JobItem according to preset & PipelineRecipe, writing full-res processed PNG
+ * and <=2048px processed proxy JPEG to the job's isolated temp directory.
+ */
+export async function processJobItem(
+  job: JobRecord,
+  item: JobItem,
+  preset: PresetId,
+  recipeInput?: Partial<PipelineRecipe>,
+  passportSize: '35x45mm' | '2x2in' = '35x45mm',
+): Promise<{ result: ProcessedItemResult; provider: AiProviderName }> {
+  const recipe = getDefaultRecipeForPreset(preset, recipeInput);
+  const notes: string[] = [];
+  let provider: AiProviderName = 'cloud-cv-worker';
+
+  let buffer: Buffer = await fs.readFile(item.originalPath);
+  // Ensure clean sRGB PNG baseline
+  buffer = await sharp(buffer).rotate().toColorspace('srgb').flatten({ background: '#ffffff' }).png().toBuffer();
+
+  // Fast CV classification & orientation check
+  const cvOrient = await detectAutoOrientationAndType(buffer);
+  let detectedType: 'doc' | 'id' | 'photo' = cvOrient.detectedType;
+  let detectedRotate90: 0 | 90 | 180 | 270 = cvOrient.detectedRotate90;
+
+  // Optional external Cloud AI Vision analysis on proxy (runs for doc/id autoQuad AND photo auto-enhance)
+  let detectedQuad = recipe.quad;
+  let autoCrop: CropRect | undefined = recipe.crop;
+  let faceBox: CropRect | undefined;
+  let skipDocQuad = false;
+
+  // Before running doc vision/quad on a doc upload, check if it's a small photo on a blank white scanner bed
+  if (recipe.mode === 'doc' && !recipe.quad && !recipe.crop) {
+    const blankScanCrop = await detectPhotoInBlankScan(buffer);
+    if (blankScanCrop) {
+      detectedType = 'photo';
+      autoCrop = blankScanCrop;
+      skipDocQuad = true;
+      notes.push('Auto-detected small photo on blank scanner bed');
+    }
+  }
+
+  const effectiveVisionMode = skipDocQuad ? 'photo' : recipe.mode;
+  const shouldCallVision =
+    !recipe.quad &&
+    !recipe.crop &&
+    (skipDocQuad || recipe.autoQuad || (recipe.mode === 'photo' && recipe.aiEnhance !== false));
+
+  if (shouldCallVision) {
+    const proxyBuf = await fs.readFile(item.proxyPath);
+    const external = await tryExternalCloudAiAnalysis(proxyBuf, effectiveVisionMode);
+    if (external) {
+      provider = external.provider;
+      notes.push(...external.notes);
+      if (external.quad && !skipDocQuad && (recipe.mode === 'doc' || recipe.mode === 'id')) {
+        detectedQuad = external.quad;
+      }
+      if (external.crop && (recipe.mode === 'photo' || detectedType === 'photo')) {
+        autoCrop = external.crop;
+      }
+      if (external.faceBox) {
+        faceBox = external.faceBox;
+      }
+      if (external.detectedType && !skipDocQuad) {
+        detectedType = external.detectedType;
+      }
+      if (external.rotate90 !== undefined) {
+        detectedRotate90 = external.rotate90;
+      }
+    }
+  }
+
+  // CV fallback for small photo on blank white scanner bed
+  if (
+    recipe.mode === 'photo' &&
+    !autoCrop &&
+    (recipe.aiEnhance !== false || preset === 'passport-8up-4x6' || preset === 'passport-bg-4x6')
+  ) {
+    const blankScanCrop = await detectPhotoInBlankScan(buffer);
+    if (blankScanCrop) {
+      autoCrop = blankScanCrop;
+      notes.push('Auto-cropped photo from blank white scanner bed');
+    }
+  }
+
+  // Built-in CV quad detection if needed
+  if (!skipDocQuad && !detectedQuad && (recipe.autoQuad || recipe.mode === 'doc' || recipe.mode === 'id')) {
+    const cv = await detectDocumentQuad(buffer);
+    detectedQuad = cv.quad;
+    if (cv.detectedNonFullFrame) {
+      notes.push('Auto-detected 4-corner document boundary & perspective deskewed');
+    } else {
+      notes.push('Full-frame document alignment preserved');
+    }
+  }
+
+  // For auto-detected ID cards, apply a 1.8% inward safe-trim to clip laminate edges & surrounding paper/leather
+  if (
+    recipe.mode === 'id' &&
+    !recipe.quad &&
+    detectedQuad &&
+    !isFullFrameQuad(detectedQuad)
+  ) {
+    const cx =
+      (detectedQuad[0].x + detectedQuad[1].x + detectedQuad[2].x + detectedQuad[3].x) / 4;
+    const cy =
+      (detectedQuad[0].y + detectedQuad[1].y + detectedQuad[2].y + detectedQuad[3].y) / 4;
+    const shrink = 0.964; // 1.8% inward on each edge
+    detectedQuad = detectedQuad.map((p) => ({
+      x: clamp(cx + (p.x - cx) * shrink, 0, 1),
+      y: clamp(cy + (p.y - cy) * shrink, 0, 1),
+    })) as [NormalizedPoint, NormalizedPoint, NormalizedPoint, NormalizedPoint];
+  }
+
+  // Clamp photo autoCrop to exclude bottom-right camera timestamps when crop extends to very bottom
+  if (recipe.mode === 'photo' && autoCrop && autoCrop.y === 0 && autoCrop.h > 0.93) {
+    autoCrop = { ...autoCrop, h: 0.92 };
+  }
+
+  // 1. Perspective warp if quad is non-rectangular / cropped
+  if (detectedQuad && !isFullFrameQuad(detectedQuad)) {
+    buffer = await warpPerspectiveQuad(buffer, detectedQuad);
+  }
+
+  // 2. Rectangular crop (normalized)
+  if (autoCrop) {
+    const meta = await sharp(buffer).metadata();
+    const w = meta.width ?? 1;
+    const h = meta.height ?? 1;
+    const left = clamp(Math.round(autoCrop.x * w), 0, w - 1);
+    const top = clamp(Math.round(autoCrop.y * h), 0, h - 1);
+    const cw = clamp(Math.round(autoCrop.w * w), 1, w - left);
+    const ch = clamp(Math.round(autoCrop.h * h), 1, h - top);
+    if (cw < w || ch < h || left > 0 || top > 0) {
+      buffer = await sharp(buffer).extract({ left, top, width: cw, height: ch }).png().toBuffer();
+      notes.push(`Applied crop (${cw}x${ch}px)`);
+      if (faceBox) {
+        faceBox = {
+          x: clamp((faceBox.x - autoCrop.x) / autoCrop.w, 0, 0.9),
+          y: clamp((faceBox.y - autoCrop.y) / autoCrop.h, 0, 0.9),
+          w: clamp(faceBox.w / autoCrop.w, 0.05, 1),
+          h: clamp(faceBox.h / autoCrop.h, 0.05, 1),
+        };
+      }
+    }
+  }
+
+  // 3. flipH BEFORE rotate90 so it matches CSS `rotate(...) scaleX(-1)` transform order
+  if (recipe.flipH) {
+    buffer = await sharp(buffer).flop().png().toBuffer();
+  }
+  const effectiveRotate90: 0 | 90 | 180 | 270 =
+    recipe.rotate90 !== 0
+      ? recipe.rotate90
+      : recipe.autoOrient !== false
+        ? detectedRotate90
+        : 0;
+  if (effectiveRotate90 !== 0) {
+    buffer = await sharp(buffer).rotate(effectiveRotate90).png().toBuffer();
+    if (recipe.rotate90 === 0 && detectedRotate90 !== 0) {
+      notes.push(`Auto-oriented ${detectedRotate90}° upright`);
+    }
+  }
+
+  // 4. Micro-straighten (-15..15 deg)
+  if (Math.abs(recipe.straightenDeg) > 0.05) {
+    const preMeta = await sharp(buffer).metadata();
+    const pw = preMeta.width ?? 100;
+    const ph = preMeta.height ?? 100;
+    buffer = await sharp(buffer)
+      .rotate(recipe.straightenDeg, { background: '#ffffff' })
+      .png()
+      .toBuffer();
+
+    // For photos, trim rotated white corner triangles by cropping inscribed clean rectangle
+    if (recipe.mode === 'photo') {
+      const rad = (Math.abs(recipe.straightenDeg) * Math.PI) / 180;
+      const postMeta = await sharp(buffer).metadata();
+      const rw = postMeta.width ?? pw;
+      const rh = postMeta.height ?? ph;
+      const shrink = 1 / (Math.cos(rad) + Math.sin(rad) * Math.max(pw / ph, ph / pw));
+      const cw = Math.max(16, Math.floor(pw * shrink));
+      const ch = Math.max(16, Math.floor(ph * shrink));
+      const left = Math.max(0, Math.floor((rw - cw) / 2));
+      const top = Math.max(0, Math.floor((rh - ch) / 2));
+      if (left + cw <= rw && top + ch <= rh) {
+        buffer = await sharp(buffer).extract({ left, top, width: cw, height: ch }).png().toBuffer();
+      }
+    }
+    notes.push(`Straightened ${recipe.straightenDeg.toFixed(1)}°`);
+  }
+
+  // 5. Document de-shadow & output mode (color-preserve / grayscale / bw-binarized)
+  if (recipe.mode === 'doc' || recipe.mode === 'id' || recipe.deshadow > 0 || recipe.docMode !== 'color-preserve') {
+    if (recipe.deshadow > 0 || recipe.docMode !== 'color-preserve') {
+      buffer = await applyDocumentEnhancement(
+        buffer,
+        recipe.deshadow,
+        recipe.docMode,
+        recipe.mode === 'id',
+      );
+      if (recipe.deshadow > 0) {
+        notes.push(`Shadow removal (${recipe.deshadow}%)`);
+      }
+      notes.push(`Doc mode: ${recipe.docMode}`);
+    }
+  }
+
+  // 6. Portrait background replacement (if requested)
+  if (recipe.aiBgReplace && recipe.aiBgReplace !== 'none') {
+    buffer = await applyPortraitBgReplacement(buffer, recipe.aiBgReplace, faceBox);
+    notes.push(`AI background replaced (${recipe.aiBgReplace})`);
+  }
+
+  // 7. Tone, exposure, warmth, saturation, AI enhance & sharpen
+  buffer = await applyToneAndColor(buffer, recipe);
+  if (recipe.aiEnhance) {
+    notes.push('Cloud AI tone & clarity enhance');
+  }
+
+  // 8. Optional 2x Lanczos/sharpened upscale
+  if (recipe.aiUpscale) {
+    const meta = await sharp(buffer).metadata();
+    const curW = meta.width ?? 1;
+    const curH = meta.height ?? 1;
+    const targetW = Math.min(6000, curW * 2);
+    const targetH = Math.min(6000, curH * 2);
+    if (targetW > curW && targetH > curH) {
+      buffer = await sharp(buffer)
+        .resize(targetW, targetH, { kernel: 'lanczos3' })
+        .sharpen({ sigma: 0.8, m1: 0.4, m2: 1.5 })
+        .png()
+        .toBuffer();
+      notes.push(`Cloud AI 2x upscale (${targetW}x${targetH}px)`);
+    }
+  }
+
+  const preOverlayMeta = await sharp(buffer).metadata();
+  const outW = preOverlayMeta.width ?? item.width;
+  const outH = preOverlayMeta.height ?? item.height;
+
+  // 9. Privacy Redaction Masks & Watermark Stamp (applied to both full-res & proxy)
+  if ((recipe.redactions && recipe.redactions.length > 0) || (recipe.watermark && recipe.watermark !== 'none')) {
+    buffer = await applyRedactionsAndWatermark(
+      buffer,
+      outW,
+      outH,
+      recipe.redactions,
+      recipe.watermark,
+    );
+    if (recipe.redactions && recipe.redactions.length > 0) {
+      notes.push(`Applied ${recipe.redactions.length} privacy redaction mask(s)`);
+    }
+    if (recipe.watermark && recipe.watermark !== 'none') {
+      notes.push(`Watermark: ${recipe.watermark}`);
+    }
+  }
+
+  if (job.wiped) {
+    throw new HttpError(404, 'Job was wiped');
+  }
+
+  const processedPath = path.join(job.dirPath, `processed_${item.itemId}.png`);
+  const processedProxyPath = path.join(job.dirPath, `processed_proxy_${item.itemId}.jpg`);
+
+  await fs.writeFile(processedPath, buffer);
+  await sharp(buffer)
+    .resize({
+      width: PROXY_MAX_DIMENSION,
+      height: PROXY_MAX_DIMENSION,
+      fit: 'inside',
+      withoutEnlargement: true,
+    })
+    .flatten({ background: '#ffffff' })
+    .jpeg({ quality: 92 })
+    .toFile(processedProxyPath);
+
+  if (job.wiped) {
+    await fs.rm(job.dirPath, { recursive: true, force: true }).catch(() => undefined);
+    throw new HttpError(404, 'Job was wiped');
+  }
+
+  const { wIn, hIn } = getTargetInchesForPreset(preset, passportSize);
+  const { effectiveDpi, dpiStatus } = calculateEffectiveDpi(outW, outH, wIn, hIn);
+
+  if (recipe.aiUpscale && preset === 'passport-8up-4x6') {
+    notes.push('Biometric notice: verify upscaled portrait preserves natural facial features');
+  }
+
+  item.processedPath = processedPath;
+  item.processedProxyPath = processedProxyPath;
+  item.processedProxyUrl = `/api/jobs/${job.jobId}/items/${item.itemId}/processed`;
+  item.processedWidth = outW;
+  item.processedHeight = outH;
+  item.detectedQuad = detectedQuad;
+  item.detectedType = detectedType;
+  item.detectedRotate90 = detectedRotate90;
+  item.effectiveDpi = effectiveDpi;
+  item.dpiStatus = dpiStatus;
+  item.aiNotes = notes;
+  item.lastRecipe = recipe;
+  item.status = 'processed';
+
+  return {
+    provider,
+    result: {
+      itemId: item.itemId,
+      processedProxyUrl: item.processedProxyUrl,
+      detectedQuad,
+      detectedType,
+      detectedRotate90,
+      effectiveDpi,
+      dpiStatus,
+      aiNotes: notes,
+      width: outW,
+      height: outH,
+    },
+  };
+}
+
+export async function processJobItems(
+  job: JobRecord,
+  itemIds: string[] | undefined,
+  preset: PresetId,
+  recipeInput?: Partial<PipelineRecipe>,
+  passportSize: '35x45mm' | '2x2in' = '35x45mm',
+): Promise<{
+  jobId: string;
+  processed: ProcessedItemResult[];
+  aiProvider: AiProviderName;
+  durationMs: number;
+}> {
+  const start = Date.now();
+  const targets =
+    itemIds && itemIds.length > 0
+      ? job.items.filter((i) => itemIds.includes(i.itemId))
+      : job.items;
+
+  if (targets.length === 0) {
+    throw new HttpError(400, 'No matching items in job to process');
+  }
+
+  let overallProvider: AiProviderName = 'cloud-cv-worker';
+  const processed: ProcessedItemResult[] = [];
+
+  for (const item of targets) {
+    if (job.wiped) {
+      throw new HttpError(404, 'Job was wiped');
+    }
+    item.status = 'processing';
+    const { result, provider } = await processJobItem(
+      job,
+      item,
+      preset,
+      recipeInput,
+      passportSize,
+    );
+    if (provider !== 'cloud-cv-worker') {
+      overallProvider = provider;
+    }
+    processed.push(result);
+  }
+
+  return {
+    jobId: job.jobId,
+    processed,
+    aiProvider: overallProvider,
+    durationMs: Date.now() - start,
+  };
+}

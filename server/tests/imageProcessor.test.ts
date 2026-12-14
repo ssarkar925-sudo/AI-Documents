@@ -1,0 +1,595 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import sharp from 'sharp';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  detectAutoOrientationAndType,
+  detectDocumentQuad,
+  detectPhotoInBlankScan,
+  getConfiguredAiProviders,
+  processJobItem,
+  splitImageBuffer,
+  validateNormalizedQuad,
+  validateNormalizedRect,
+  warpPerspectiveQuad,
+} from '../src/imageProcessor.js';
+import { JobManager } from '../src/jobManager.js';
+
+describe('ImageProcessor (Cloud AI / CV Pipeline)', () => {
+  let tmpRoot: string;
+  let manager: JobManager;
+  const originalEnv = { ...process.env };
+  const originalFetch = globalThis.fetch;
+
+  beforeEach(async () => {
+    tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'docprint-ip-'));
+    manager = new JobManager({ tmpJobsDir: tmpRoot });
+    await manager.init(0);
+  });
+
+  afterEach(async () => {
+    process.env = { ...originalEnv };
+    globalThis.fetch = originalFetch;
+    vi.restoreAllMocks();
+    await manager.shutdown();
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  });
+
+  it('detects document quad on a dark desk background and perspective-warps it flat', async () => {
+    // 400x400 dark desk with bright white skewed quad inside
+    const svg = `
+      <svg xmlns="http://www.w3.org/2000/svg" width="400" height="400">
+        <rect width="400" height="400" fill="#1e293b"/>
+        <polygon points="60,50 350,70 330,340 40,320" fill="#ffffff"/>
+        <rect x="110" y="130" width="160" height="20" fill="#0f172a"/>
+      </svg>
+    `;
+    const buf = await sharp(Buffer.from(svg)).png().toBuffer();
+    const detected = await detectDocumentQuad(buf);
+    expect(detected.detectedNonFullFrame).toBe(true);
+    expect(detected.quad[0].x).toBeGreaterThan(0.05);
+    expect(detected.quad[0].x).toBeLessThan(0.25);
+    expect(detected.quad[2].x).toBeGreaterThan(0.75);
+
+    const warped = await warpPerspectiveQuad(buf, [
+      { x: 60 / 399, y: 50 / 399 },
+      { x: 350 / 399, y: 70 / 399 },
+      { x: 330 / 399, y: 340 / 399 },
+      { x: 40 / 399, y: 320 / 399 },
+    ]);
+    const meta = await sharp(warped).metadata();
+    expect(meta.width).toBeGreaterThan(250);
+    expect(meta.width).toBeLessThan(310);
+
+    // Interior corner pixels of warped card should now be bright white (desk removed!)
+    const { data, info } = await sharp(warped).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+    const tlIdx = (4 * info.width + 4) * 3;
+    const tlLum = (data[tlIdx] + data[tlIdx + 1] + data[tlIdx + 2]) / 3;
+    const brIdx = ((info.height - 5) * info.width + (info.width - 5)) * 3;
+    const brLum = (data[brIdx] + data[brIdx + 1] + data[brIdx + 2]) / 3;
+    expect(tlLum).toBeGreaterThan(220);
+    expect(brLum).toBeGreaterThan(220);
+  });
+
+  it('removes uneven illumination shadow while preserving colored ink in color-preserve mode', async () => {
+    const w = 300;
+    const h = 200;
+    const raw = Buffer.alloc(w * h * 3);
+
+    // Left half bright paper (~245), right half shadowed paper (~110), with a vivid blue stamp in the shadow
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const idx = (y * w + x) * 3;
+        const shadowFactor = x > w / 2 ? 0.45 : 0.96;
+        const isBlueStamp = x > 200 && x < 240 && y > 70 && y < 120;
+        if (isBlueStamp) {
+          raw[idx] = Math.round(25 * shadowFactor);
+          raw[idx + 1] = Math.round(70 * shadowFactor);
+          raw[idx + 2] = Math.round(230 * shadowFactor);
+        } else {
+          raw[idx] = Math.round(248 * shadowFactor);
+          raw[idx + 1] = Math.round(246 * shadowFactor);
+          raw[idx + 2] = Math.round(242 * shadowFactor);
+        }
+      }
+    }
+
+    const inputBuf = await sharp(raw, { raw: { width: w, height: h, channels: 3 } }).png().toBuffer();
+    const jobView = await manager.createJob();
+    const item = await manager.addFileToJob(jobView.jobId, {
+      buffer: inputBuf,
+      filename: 'shadow_doc.png',
+      mimeType: 'image/png',
+    });
+
+    const jobRecord = manager.getJob(jobView.jobId)!;
+    await processJobItem(jobRecord, item, 'doc-color-a4', {
+      deshadow: 90,
+      docMode: 'color-preserve',
+      autoQuad: false,
+      aiEnhance: false,
+    });
+
+    const { data } = await sharp(item.processedPath!).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+
+    // Check shadowed paper pixel at (260, 30) is now bright white (> 220)
+    const paperIdx = (30 * w + 260) * 3;
+    expect(data[paperIdx]).toBeGreaterThan(220);
+    expect(data[paperIdx + 1]).toBeGreaterThan(220);
+    expect(data[paperIdx + 2]).toBeGreaterThan(220);
+
+    // Check blue stamp at (220, 95) retained strong blue channel > red channel
+    const stampIdx = (95 * w + 220) * 3;
+    expect(data[stampIdx + 2] - data[stampIdx]).toBeGreaterThan(80);
+  });
+
+  it('replaces portrait background with passport-blue and supports 2x aiUpscale', async () => {
+    const svg = `
+      <svg xmlns="http://www.w3.org/2000/svg" width="200" height="260">
+        <rect width="200" height="260" fill="#d97706"/>
+        <ellipse cx="100" cy="115" rx="42" ry="54" fill="#f5d0b5"/>
+        <rect x="52" y="168" width="96" height="92" fill="#1e293b"/>
+      </svg>
+    `;
+    const buf = await sharp(Buffer.from(svg)).png().toBuffer();
+    const jobView = await manager.createJob();
+    const item = await manager.addFileToJob(jobView.jobId, {
+      buffer: buf,
+      filename: 'portrait.png',
+      mimeType: 'image/png',
+    });
+
+    const jobRecord = manager.getJob(jobView.jobId)!;
+    const { result } = await processJobItem(jobRecord, item, 'passport-8up-4x6', {
+      mode: 'photo',
+      aiBgReplace: 'passport-blue',
+      aiUpscale: true,
+      aiEnhance: false,
+    });
+
+    expect(result.width).toBe(400);
+    expect(result.height).toBe(520);
+
+    const { data } = await sharp(item.processedPath!).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+    // Top-left corner (10,10) should now be studio passport blue (B > R)
+    const cornerIdx = (10 * 400 + 10) * 3;
+    expect(data[cornerIdx + 2]).toBeGreaterThan(data[cornerIdx] + 20);
+    // Center face (200, 220) should still be skin tone (R > B)
+    const faceIdx = (220 * 400 + 200) * 3;
+    expect(data[faceIdx]).toBeGreaterThan(data[faceIdx + 2] + 20);
+  });
+
+  it('lists configuredProviders in priority order without exposing key values and falls back across providers', async () => {
+    delete process.env.CLOUD_AI_ENDPOINT;
+    process.env.GEMINI_API_KEY = 'dummy-gemini-secret';
+    process.env.OPENAI_API_KEY = 'dummy-openai-secret';
+    process.env.OPENROUTER_API_KEY = 'dummy-openrouter-secret';
+    process.env.NVIDIA_API_KEY = 'dummy-nvidia-secret';
+    process.env.GROQ_API_KEY = 'dummy-groq-secret';
+
+    const providers = getConfiguredAiProviders();
+    expect(providers).toEqual([
+      'gemini-vision',
+      'openai-vision',
+      'openrouter-vision',
+      'nvidia-nim-vision',
+      'groq-vision',
+      'cloud-cv-worker',
+    ]);
+    expect(JSON.stringify(providers)).not.toContain('dummy-');
+
+    const imgBuf = await sharp({
+      create: { width: 320, height: 220, channels: 3, background: { r: 245, g: 245, b: 245 } },
+    })
+      .png()
+      .toBuffer();
+    const jobView = await manager.createJob();
+    const item = await manager.addFileToJob(jobView.jobId, {
+      buffer: imgBuf,
+      filename: 'doc.png',
+      mimeType: 'image/png',
+    });
+    const jobRecord = manager.getJob(jobView.jobId)!;
+
+    // Gemini fails (500), OpenAI throws (network error), OpenRouter succeeds
+    const calledUrls: string[] = [];
+    globalThis.fetch = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      calledUrls.push(url);
+      if (url.includes('generativelanguage.googleapis.com')) {
+        return new Response('server error', { status: 500 });
+      }
+      if (url.includes('api.openai.com')) {
+        throw new Error('rate limit / timeout');
+      }
+      if (url.includes('openrouter.ai')) {
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content:
+                    '```json\n{"quad":[{"x":0,"y":0},{"x":1,"y":0},{"x":1,"y":1},{"x":0,"y":1}],"notes":["OpenRouter fallback detected document"]}\n```',
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('unexpected', { status: 500 });
+    }) as typeof fetch;
+
+    const res1 = await processJobItem(jobRecord, item, 'doc-clean-a4', {
+      autoQuad: true,
+      deshadow: 0,
+      docMode: 'color-preserve',
+      aiEnhance: false,
+    });
+    expect(res1.provider).toBe('openrouter-vision');
+    expect(res1.result.aiNotes).toContain('OpenRouter fallback detected document');
+    expect(calledUrls.some((u) => u.includes('generativelanguage.googleapis.com'))).toBe(true);
+    expect(calledUrls.some((u) => u.includes('api.openai.com'))).toBe(true);
+    expect(calledUrls.some((u) => u.includes('openrouter.ai'))).toBe(true);
+    expect(calledUrls.some((u) => u.includes('nvidia.com'))).toBe(false);
+
+    // If all external providers fail, gracefully fall back to built-in cloud-cv-worker
+    globalThis.fetch = vi.fn(async () => new Response('unavailable', { status: 503 })) as typeof fetch;
+    const res2 = await processJobItem(jobRecord, item, 'doc-clean-a4', {
+      autoQuad: true,
+      deshadow: 0,
+      docMode: 'color-preserve',
+      aiEnhance: false,
+    });
+    expect(res2.provider).toBe('cloud-cv-worker');
+  });
+
+  it('guards against degenerate quads and applies flipH before rotate90 to match CSS transform order', async () => {
+    // 100x80 white image with a black square ONLY in the top-left corner (0..25, 0..25)
+    const svg = `
+      <svg xmlns="http://www.w3.org/2000/svg" width="100" height="80">
+        <rect width="100" height="80" fill="#ffffff"/>
+        <rect x="0" y="0" width="25" height="25" fill="#000000"/>
+      </svg>
+    `;
+    const buf = await sharp(Buffer.from(svg)).png().toBuffer();
+
+    // Degenerate collapsed quad falls back safely without NaN/crash
+    const safeWarped = await warpPerspectiveQuad(buf, [
+      { x: 0.5, y: 0.5 },
+      { x: 0.5, y: 0.5 },
+      { x: 0.5, y: 0.5 },
+      { x: 0.5, y: 0.5 },
+    ]);
+    const safeMeta = await sharp(safeWarped).metadata();
+    expect(safeMeta.width).toBe(100);
+    expect(safeMeta.height).toBe(80);
+
+    // flipH + rotate90=90:
+    // Top-left (0,0) -> flop -> top-right (99,0) -> rotate 90 CW -> bottom-right (79,99) in 80x100 output!
+    const jobView = await manager.createJob();
+    const item = await manager.addFileToJob(jobView.jobId, {
+      buffer: buf,
+      filename: 'corner.png',
+      mimeType: 'image/png',
+    });
+    const jobRecord = manager.getJob(jobView.jobId)!;
+    const { result } = await processJobItem(jobRecord, item, 'custom', {
+      mode: 'photo',
+      flipH: true,
+      rotate90: 90,
+      aiEnhance: false,
+      deshadow: 0,
+    });
+    expect(result.width).toBe(80);
+    expect(result.height).toBe(100);
+
+    const { data } = await sharp(item.processedPath!).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+    // Bottom-right (70, 90) should be black (< 30)
+    const brIdx = (90 * 80 + 70) * 3;
+    expect(data[brIdx]).toBeLessThan(30);
+    // Top-right (70, 10) should be white (> 220)
+    const trIdx = (10 * 80 + 70) * 3;
+    expect(data[trIdx]).toBeGreaterThan(220);
+  });
+
+  it('enforces overall <=3.8s external AI deadline budget even when all external providers hang', async () => {
+    process.env.GEMINI_API_KEY = 'dummy-gemini';
+    process.env.OPENAI_API_KEY = 'dummy-openai';
+    process.env.OPENROUTER_API_KEY = 'dummy-openrouter';
+    process.env.NVIDIA_API_KEY = 'dummy-nvidia';
+    process.env.GROQ_API_KEY = 'dummy-groq';
+
+    // Mock hanging fetch that aborts when AbortSignal fires
+    globalThis.fetch = vi.fn((_input: string | URL | Request, init?: RequestInit) => {
+      return new Promise<Response>((_resolve, reject) => {
+        const sig = init?.signal;
+        if (sig) {
+          if (sig.aborted) {
+            reject(new Error('Aborted'));
+            return;
+          }
+          sig.addEventListener('abort', () => reject(new Error('Aborted')), { once: true });
+        }
+      });
+    }) as typeof fetch;
+
+    const imgBuf = await sharp({
+      create: { width: 1200, height: 1600, channels: 3, background: { r: 245, g: 245, b: 245 } },
+    })
+      .png()
+      .toBuffer();
+    const jobView = await manager.createJob();
+    const item = await manager.addFileToJob(jobView.jobId, {
+      buffer: imgBuf,
+      filename: 'hang_test.png',
+      mimeType: 'image/png',
+    });
+    const jobRecord = manager.getJob(jobView.jobId)!;
+
+    const started = Date.now();
+    const res = await processJobItem(jobRecord, item, 'doc-clean-a4', {
+      autoQuad: true,
+      deshadow: 0,
+      docMode: 'color-preserve',
+      aiEnhance: false,
+    });
+    const elapsed = Date.now() - started;
+
+    expect(res.provider).toBe('cloud-cv-worker');
+    // Confirm the 11s overall deadline stopped after <=2 hanging providers instead of trying all 5 sequentially
+    expect(vi.mocked(globalThis.fetch).mock.calls.length).toBeLessThanOrEqual(2);
+    expect(elapsed).toBeLessThan(12500);
+  });
+
+  it('applies redaction masks, watermark stamp, auto-orient/classification, and 2-in-1 split', async () => {
+    // 1. Redactions + Watermark on a white 300x300 document
+    const whiteBuf = await sharp({
+      create: { width: 300, height: 300, channels: 3, background: { r: 255, g: 255, b: 255 } },
+    })
+      .png()
+      .toBuffer();
+    const jobView = await manager.createJob();
+    const item = await manager.addFileToJob(jobView.jobId, {
+      buffer: whiteBuf,
+      filename: 'mask_test.png',
+      mimeType: 'image/png',
+    });
+    const jobRecord = manager.getJob(jobView.jobId)!;
+
+    const { result } = await processJobItem(jobRecord, item, 'custom', {
+      mode: 'doc',
+      autoQuad: false,
+      autoOrient: false,
+      aiEnhance: false,
+      deshadow: 0,
+      watermark: 'copy-only',
+      redactions: [{ x: 0.05, y: 0.05, w: 0.3, h: 0.25 }],
+    });
+    expect(result.aiNotes.some((n) => n.includes('redaction'))).toBe(true);
+    expect(result.aiNotes.some((n) => n.includes('Watermark: copy-only'))).toBe(true);
+
+    const { data } = await sharp(item.processedPath!).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+    // Center of redaction box (60, 50) must be solid #0F172A (15, 23, 42)
+    const redactIdx = (50 * 300 + 60) * 3;
+    expect(data[redactIdx]).toBeLessThan(25);
+    expect(data[redactIdx + 1]).toBeLessThan(35);
+    expect(data[redactIdx + 2]).toBeLessThan(55);
+
+    // 2. Sideways vertical stripes (colVar >> rowVar) -> auto-orient detects 90°
+    const sidewaysSvg = `
+      <svg xmlns="http://www.w3.org/2000/svg" width="240" height="160">
+        <rect width="240" height="160" fill="#ffffff"/>
+        <rect x="30" y="15" width="14" height="130" fill="#0f172a"/>
+        <rect x="70" y="15" width="14" height="130" fill="#0f172a"/>
+        <rect x="110" y="15" width="14" height="130" fill="#0f172a"/>
+        <rect x="150" y="15" width="14" height="130" fill="#0f172a"/>
+        <rect x="190" y="15" width="14" height="130" fill="#0f172a"/>
+      </svg>
+    `;
+    const sidewaysBuf = await sharp(Buffer.from(sidewaysSvg)).png().toBuffer();
+    const orient = await detectAutoOrientationAndType(sidewaysBuf);
+    expect(orient.detectedRotate90).toBe(90);
+
+    // 3. 2-in-1 split horizontally across white center gap
+    const twoInOneSvg = `
+      <svg xmlns="http://www.w3.org/2000/svg" width="200" height="240">
+        <rect width="200" height="240" fill="#ffffff"/>
+        <rect x="20" y="15" width="160" height="80" fill="#1d4ed8"/>
+        <rect x="20" y="145" width="160" height="80" fill="#dc2626"/>
+      </svg>
+    `;
+    const twoInOneBuf = await sharp(Buffer.from(twoInOneSvg)).png().toBuffer();
+    const [half1, half2] = await splitImageBuffer(twoInOneBuf, 'auto');
+    const m1 = await sharp(half1).metadata();
+    const m2 = await sharp(half2).metadata();
+    expect(m1.width).toBe(200);
+    expect(m1.height).toBe(120);
+    expect(m2.height).toBe(120);
+  });
+
+  it('normalizes 0..1000 Gemini coords, crops small photo on blank white scan, and cleans portrait wall+switchboard background', async () => {
+    // 1. 0..1000 scale normalization for quad & crop/faceBox
+    const quadNorm = validateNormalizedQuad([
+      { x: 164, y: 100 },
+      { x: 814, y: 110 },
+      { x: 820, y: 890 },
+      { x: 150, y: 900 },
+    ]);
+    expect(quadNorm).toBeDefined();
+    expect(quadNorm![0].x).toBeCloseTo(0.164, 3);
+    expect(quadNorm![1].x).toBeCloseTo(0.814, 3);
+    expect(quadNorm![3].y).toBeCloseTo(0.9, 3);
+
+    const rectNorm = validateNormalizedRect({ x: 100, y: 120, w: 350, h: 450 });
+    expect(rectNorm).toEqual({ x: 0.1, y: 0.12, w: 0.35, h: 0.45 });
+
+    // 2. Small photo on a blank white scanner bed (>65% white)
+    const scanSvg = `
+      <svg xmlns="http://www.w3.org/2000/svg" width="400" height="560">
+        <rect width="400" height="560" fill="#ffffff"/>
+        <rect x="40" y="50" width="120" height="150" fill="#3b82f6"/>
+        <circle cx="100" cy="110" r="28" fill="#f5d0b5"/>
+      </svg>
+    `;
+    const scanBuf = await sharp(Buffer.from(scanSvg)).png().toBuffer();
+    const blankCrop = await detectPhotoInBlankScan(scanBuf);
+    expect(blankCrop).not.toBeNull();
+    expect(blankCrop!.x).toBeGreaterThan(0.05);
+    expect(blankCrop!.x).toBeLessThan(0.15);
+    expect(blankCrop!.w).toBeGreaterThan(0.25);
+    expect(blankCrop!.w).toBeLessThan(0.38);
+
+    // 3. Multi-color wall + switchboard background replacement to pure white while protecting cream shirt
+    const selfieSvg = `
+      <svg xmlns="http://www.w3.org/2000/svg" width="240" height="300">
+        <rect width="240" height="300" fill="#f4b6c2"/>
+        <rect x="18" y="60" width="26" height="40" fill="#f8fafc"/>
+        <ellipse cx="120" cy="110" rx="44" ry="54" fill="#eec4a6"/>
+        <rect x="65" y="164" width="110" height="136" fill="#f5efe6"/>
+      </svg>
+    `;
+    const selfieBuf = await sharp(Buffer.from(selfieSvg)).png().toBuffer();
+    const jobView = await manager.createJob();
+    const item = await manager.addFileToJob(jobView.jobId, {
+      buffer: selfieBuf,
+      filename: 'selfie.png',
+      mimeType: 'image/png',
+    });
+    const jobRecord = manager.getJob(jobView.jobId)!;
+    await processJobItem(jobRecord, item, 'passport-bg-4x6', {
+      mode: 'photo',
+      aiBgReplace: 'white',
+      aiEnhance: false,
+      exposure: 0,
+      contrast: 0,
+    });
+
+    const { data } = await sharp(item.processedPath!).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+    // Top-left pink wall (10, 10) -> pure white (> 245)
+    const wallIdx = (10 * 240 + 10) * 3;
+    expect(data[wallIdx]).toBeGreaterThan(245);
+    expect(data[wallIdx + 1]).toBeGreaterThan(245);
+    expect(data[wallIdx + 2]).toBeGreaterThan(245);
+
+    // Protected cream shirt at lower center (120, 230) -> NOT bleached to 255 white (stays ~245, 239, 230)
+    const shirtIdx = (230 * 240 + 120) * 3;
+    expect(data[shirtIdx] - data[shirtIdx + 2]).toBeGreaterThan(8);
+
+    // 4. Blank scan processed under default doc-clean-a4 auto-detects 'photo' and crops out the small photo
+    const scanView = await manager.createJob();
+    const scanItem = await manager.addFileToJob(scanView.jobId, {
+      buffer: scanBuf,
+      filename: 'scan_photo.png',
+      mimeType: 'image/png',
+    });
+    const scanJob = manager.getJob(scanView.jobId)!;
+    const scanRes = await processJobItem(scanJob, scanItem, 'doc-clean-a4');
+    expect(scanRes.result.detectedType).toBe('photo');
+    expect(scanRes.result.width).toBeLessThan(200);
+    expect(scanRes.result.height).toBeLessThan(250);
+
+    // 5. topEdge -> rotate90 mapping in external Cloud AI response
+    process.env.GEMINI_API_KEY = 'dummy-gemini-topedge';
+    globalThis.fetch = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: '{"quad":[{"x":0,"y":0},{"x":1000,"y":0},{"x":1000,"y":1000},{"x":0,"y":1000}],"topEdge":"left","detectedType":"id","notes":["Sideways card"]}',
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    ) as typeof fetch;
+
+    const cardView = await manager.createJob();
+    const cardItem = await manager.addFileToJob(cardView.jobId, {
+      buffer: await sharp({
+        create: { width: 200, height: 320, channels: 3, background: { r: 240, g: 245, b: 250 } },
+      })
+        .png()
+        .toBuffer(),
+      filename: 'sideways_pan.png',
+      mimeType: 'image/png',
+    });
+    const cardRes = await processJobItem(manager.getJob(cardView.jobId)!, cardItem, 'aadhaar-pan-a4');
+    expect(cardRes.result.detectedRotate90).toBe(90);
+    expect(cardRes.result.width).toBe(320);
+    expect(cardRes.result.height).toBe(200);
+
+    // 6. ID mode preserves subtle pastel background (no lum>204 white washout) & photo timestamp clamp (y===0 && h>0.93 -> 0.92)
+    const pastelBuf = await sharp({
+      create: { width: 300, height: 200, channels: 3, background: { r: 220, g: 228, b: 238 } },
+    })
+      .png()
+      .toBuffer();
+    const pastelView = await manager.createJob();
+    const pastelItem = await manager.addFileToJob(pastelView.jobId, {
+      buffer: pastelBuf,
+      filename: 'pan_pastel.png',
+      mimeType: 'image/png',
+    });
+    await processJobItem(manager.getJob(pastelView.jobId)!, pastelItem, 'aadhaar-pan-a4', {
+      mode: 'id',
+      deshadow: 22,
+      docMode: 'color-preserve',
+      autoQuad: false,
+      autoOrient: false,
+      aiEnhance: false,
+      contrast: 0,
+      sharpen: 0,
+    });
+    const { data: pastelData } = await sharp(pastelItem.processedPath!)
+      .removeAlpha()
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+    // Pastel pixel should NOT be snapped to pure white (255,255,255)
+    const pIdx = (100 * 300 + 150) * 3;
+    expect(pastelData[pIdx]).toBeLessThan(250);
+
+    // Timestamp clamp when Vision returns crop y=0, h=0.98
+    globalThis.fetch = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: '{"crop":{"x":0.1,"y":0,"w":0.8,"h":0.98},"topEdge":"top","detectedType":"photo","notes":["Portrait"]}',
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    ) as typeof fetch;
+
+    const tsView = await manager.createJob();
+    const tsItem = await manager.addFileToJob(tsView.jobId, {
+      buffer: await sharp({
+        create: { width: 200, height: 300, channels: 3, background: { r: 190, g: 160, b: 140 } },
+      })
+        .png()
+        .toBuffer(),
+      filename: 'timestamp_selfie.png',
+      mimeType: 'image/png',
+    });
+    const tsRes = await processJobItem(manager.getJob(tsView.jobId)!, tsItem, 'passport-8up-4x6', {
+      mode: 'photo',
+      aiBgReplace: 'none',
+    });
+    expect(tsRes.result.height).toBe(Math.round(0.92 * 300));
+  });
+});

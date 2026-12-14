@@ -1,0 +1,154 @@
+import React from 'react';
+import { Download, FileDown, Files, Loader2, Printer, ShieldCheck } from 'lucide-react';
+import { PresetId, PrinterProfile, SheetConfig } from '../types';
+
+interface BottomPrintBarProps {
+  sheet: SheetConfig;
+  preset: PresetId;
+  hasItems: boolean;
+  itemCount: number;
+  profiles: PrinterProfile[];
+  activeProfileId: string | null;
+  printing: boolean;
+  exporting: 'pdf' | 'jpeg' | 'batch-pdf' | null;
+  onSelectProfile: (profileId: string) => void;
+  onExportJpg: () => void;
+  onExportPdf: () => void;
+  onExportBatchPdf: () => void;
+  onPrintNow: () => void;
+}
+
+export const BottomPrintBar: React.FC<BottomPrintBarProps> = ({
+  sheet,
+  preset,
+  hasItems,
+  itemCount,
+  profiles,
+  activeProfileId,
+  printing,
+  exporting,
+  onSelectProfile,
+  onExportJpg,
+  onExportPdf,
+  onExportBatchPdf,
+  onPrintNow,
+}) => {
+  const copySummary =
+    preset === 'id-fb-a4' || preset === 'id-fb-4x6'
+      ? 'Front+Back 1:1 CR80'
+      : preset === 'aadhaar-pan-a4'
+        ? 'Side-by-Side A4'
+        : `${sheet.copies} ${sheet.copies === 1 ? 'copy' : 'copies'}`;
+
+  return (
+    <footer className="min-h-12 shrink-0 bg-[#FFFFFF] border-t border-[#E2E8F0] px-3 py-1.5 flex items-center justify-between gap-2 overflow-x-auto">
+      {/* Left: Scale Reminder */}
+      <div className="flex items-center gap-2 shrink-0">
+        <div className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[#EFF6FF] border border-[#BFDBFE] text-[#1D4ED8] text-[11px] font-semibold shrink-0 whitespace-nowrap">
+          <ShieldCheck className="w-3.5 h-3.5" />
+          <span>Scale: 100%</span>
+        </div>
+        <span className="hidden 2xl:inline text-xs text-[#475569] whitespace-nowrap">
+          Keep browser print dialog at Actual Size (disable Fit-to-Page)
+        </span>
+      </div>
+
+      {/* Center: Printer Profile + Output Summary */}
+      <div className="hidden md:flex items-center gap-1.5 shrink-0">
+        {profiles.length > 0 && (
+          <select
+            aria-label="Printer Profile"
+            value={activeProfileId ?? ''}
+            onChange={(e) => onSelectProfile(e.target.value)}
+            className="rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-2 py-1 text-[11px] font-semibold text-[#0F172A] focus:outline-none focus:border-[#2563EB] max-w-[145px]"
+            title="Select calibrated printer profile"
+          >
+            {profiles.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+        )}
+
+        <div className="flex items-center gap-1.5 text-[11px] font-medium text-[#0F172A] bg-[#F8FAFC] border border-[#E2E8F0] rounded-md px-2.5 py-1 whitespace-nowrap">
+          <span className="font-semibold">{sheet.paper}</span>
+          <span className="text-[#CBD5E1]">·</span>
+          <span className="font-mono">300 DPI</span>
+          <span className="text-[#CBD5E1]">·</span>
+          <span>{copySummary}</span>
+          {sheet.cutMarks && (
+            <>
+              <span className="text-[#CBD5E1]">·</span>
+              <span className="text-[#475569]">Cut Marks</span>
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* Right: Export & Print CTA */}
+      <div className="flex items-center gap-1.5 shrink-0 whitespace-nowrap">
+        {itemCount >= 2 && (
+          <button
+            type="button"
+            disabled={!hasItems || exporting !== null}
+            onClick={onExportBatchPdf}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-md bg-[#F8FAFC] hover:bg-[#EFF6FF] text-[#1D4ED8] border border-[#BFDBFE] transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
+            title="Export multi-page Batch 300 DPI PDF across all files"
+          >
+            {exporting === 'batch-pdf' ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Files className="w-3.5 h-3.5" />
+            )}
+            <span>Batch PDF</span>
+          </button>
+        )}
+        <button
+          type="button"
+          disabled={!hasItems || exporting !== null}
+          onClick={onExportJpg}
+          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-md bg-[#FFFFFF] hover:bg-[#F8FAFC] text-[#0F172A] border border-[#E2E8F0] transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
+          title="Download 300 DPI sRGB JPEG"
+        >
+          {exporting === 'jpeg' ? (
+            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+          ) : (
+            <Download className="w-3.5 h-3.5 text-[#475569]" />
+          )}
+          <span>Export JPG</span>
+        </button>
+
+        <button
+          type="button"
+          disabled={!hasItems || exporting !== null}
+          onClick={onExportPdf}
+          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-md bg-[#FFFFFF] hover:bg-[#F8FAFC] text-[#0F172A] border border-[#E2E8F0] transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
+          title="Download 300 DPI Print-Ready PDF (Ctrl+S)"
+        >
+          {exporting === 'pdf' ? (
+            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+          ) : (
+            <FileDown className="w-3.5 h-3.5 text-[#475569]" />
+          )}
+          <span>Export PDF</span>
+        </button>
+
+        <button
+          type="button"
+          disabled={!hasItems || printing}
+          onClick={onPrintNow}
+          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold rounded-md bg-[#2563EB] hover:bg-[#1D4ED8] text-white shadow-sm transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
+          title="Generate 300 DPI PDF and open print dialog (Ctrl+P)"
+        >
+          {printing ? (
+            <Loader2 className="w-4 h-4 animate-spin" />
+          ) : (
+            <Printer className="w-4 h-4" />
+          )}
+          <span>PRINT NOW</span>
+        </button>
+      </div>
+    </footer>
+  );
+};

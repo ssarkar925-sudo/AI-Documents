@@ -1,0 +1,1629 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  createJob,
+  deleteShopProfile,
+  fetchShopProfiles,
+  fetchShopStats,
+  getJob,
+  processJobItems,
+  removeJobItem,
+  renderSheetBlob,
+  saveShopProfile,
+  scanWithWia,
+  splitJobItem,
+  subscribeJobEvents,
+  updateItemSlot,
+  uploadDataUrl,
+  uploadFiles,
+  wipeJob,
+} from './api';
+import {
+  createDefaultRecipe,
+  estimateEffectiveDpi,
+  getPresetConfig,
+} from './presets';
+import {
+  BaseMode,
+  JobInfo,
+  JobItem,
+  PassportSize,
+  PipelineRecipe,
+  PresetId,
+  PrinterProfile,
+  RenderSheetPayload,
+  SheetConfig,
+  ShopStats,
+  SlotType,
+} from './types';
+import { TopHeaderBar } from './components/TopHeaderBar';
+import { LeftInputTray } from './components/LeftInputTray';
+import { CenterLiveCanvas } from './components/CenterLiveCanvas';
+import { RightInspector } from './components/RightInspector';
+import { BottomPrintBar } from './components/BottomPrintBar';
+import { QrUploadModal } from './components/QrUploadModal';
+import { ShopDashboardModal } from './components/ShopDashboardModal';
+import { MobileUploadPage } from './components/MobileUploadPage';
+
+function parseMobileRoute(): { isMobile: boolean; jobId: string; token?: string } {
+  const path = window.location.pathname;
+  const match = path.match(/^\/mobile-upload\/([^/]+)\/?$/);
+  if (!match) {
+    return { isMobile: false, jobId: '' };
+  }
+  const params = new URLSearchParams(window.location.search);
+  return {
+    isMobile: true,
+    jobId: decodeURIComponent(match[1]),
+    token: params.get('token') ?? undefined,
+  };
+}
+
+export function App() {
+  const mobileRoute = useMemo(() => parseMobileRoute(), []);
+  if (mobileRoute.isMobile && mobileRoute.jobId) {
+    return <MobileUploadPage jobId={mobileRoute.jobId} token={mobileRoute.token} />;
+  }
+
+  return <CounterWorkspace />;
+}
+
+const CounterWorkspace: React.FC = () => {
+  const [job, setJob] = useState<JobInfo | null>(null);
+  const [ttlRemaining, setTtlRemaining] = useState<number>(1800);
+  const [activeItemId, setActiveItemId] = useState<string | null>(null);
+  const [baseMode, setBaseMode] = useState<BaseMode>('doc');
+  const [preset, setPreset] = useState<PresetId>('doc-clean-a4');
+  const [sheet, setSheet] = useState<SheetConfig>(
+    () => getPresetConfig('doc-clean-a4').sheet
+  );
+  const [viewMode, setViewMode] = useState<'edit' | 'sheet'>('edit');
+  const [splitCompare, setSplitCompare] = useState<boolean>(false);
+  const [holdBefore, setHoldBefore] = useState<boolean>(false);
+  const [showHandles, setShowHandles] = useState<boolean>(false);
+  const [qrModalOpen, setQrModalOpen] = useState<boolean>(false);
+  const [shopModalOpen, setShopModalOpen] = useState<boolean>(false);
+  const [autoDetectMode, setAutoDetectMode] = useState<boolean>(true);
+  const [printerProfiles, setPrinterProfiles] = useState<PrinterProfile[]>([]);
+  const [activeProfileId, setActiveProfileId] = useState<string | null>(null);
+  const [shopStats, setShopStats] = useState<ShopStats>({
+    sheetsPrintedToday: 0,
+    jobsCompletedToday: 0,
+  });
+  const [scanning, setScanning] = useState<boolean>(false);
+  const [aiStatusText, setAiStatusText] = useState<string>('Cloud AI Ready');
+  const [toast, setToast] = useState<string | null>(null);
+  const [wiping, setWiping] = useState<boolean>(false);
+  const [printing, setPrinting] = useState<boolean>(false);
+  const [exporting, setExporting] = useState<'pdf' | 'jpeg' | 'batch-pdf' | null>(null);
+
+  const [sheetPreviewUrl, setSheetPreviewUrl] = useState<string | null>(null);
+  const [sheetPreviewLoading, setSheetPreviewLoading] = useState<boolean>(false);
+  const [sheetPreviewError, setSheetPreviewError] = useState<string | null>(null);
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const printIframeRef = useRef<HTMLIFrameElement | null>(null);
+  const printBlobUrlRef = useRef<string | null>(null);
+  const sheetPreviewUrlRef = useRef<string | null>(null);
+  const sheetPreviewAbortRef = useRef<AbortController | null>(null);
+  const jobRef = useRef<JobInfo | null>(null);
+  const autoProcessedIdsRef = useRef<Set<string>>(new Set());
+  const autoAdaptedItemIdsRef = useRef<Set<string>>(new Set());
+  const manualModeLockedRef = useRef<boolean>(false);
+  const uploadingInFlightRef = useRef<number>(0);
+  jobRef.current = job;
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(null), 3500);
+    return () => clearTimeout(t);
+  }, [toast]);
+
+  const initNewJob = useCallback(async () => {
+    try {
+      const created = await createJob();
+      setJob(created);
+      setTtlRemaining(created.ttlSecondsRemaining ?? created.ttlSeconds ?? 1800);
+      setActiveItemId(null);
+      setBaseMode('doc');
+      setPreset('doc-clean-a4');
+      setSheet(getPresetConfig('doc-clean-a4').sheet);
+      setShowHandles(false);
+      setViewMode('edit');
+      setSplitCompare(false);
+      setAiStatusText('Cloud AI Ready');
+      autoProcessedIdsRef.current.clear();
+      autoAdaptedItemIdsRef.current.clear();
+      manualModeLockedRef.current = false;
+      if (sheetPreviewUrlRef.current) {
+        URL.revokeObjectURL(sheetPreviewUrlRef.current);
+        sheetPreviewUrlRef.current = null;
+      }
+      if (printBlobUrlRef.current) {
+        URL.revokeObjectURL(printBlobUrlRef.current);
+        printBlobUrlRef.current = null;
+      }
+      setSheetPreviewUrl(null);
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Unable to connect to DocPrint server'
+      );
+    }
+  }, [showToast]);
+
+  const refreshShopData = useCallback(async () => {
+    try {
+      const [profiles, stats] = await Promise.all([
+        fetchShopProfiles(),
+        fetchShopStats(),
+      ]);
+      setPrinterProfiles(profiles);
+      setActiveProfileId((curr) => curr ?? profiles[0]?.id ?? null);
+      setShopStats(stats);
+    } catch {
+      // Non-blocking if shop endpoints are temporarily unavailable
+    }
+  }, []);
+
+  useEffect(() => {
+    initNewJob();
+    refreshShopData();
+  }, [initNewJob, refreshShopData]);
+
+  // 1-second TTL countdown
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setTtlRemaining((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const runProcess = useCallback(
+    async (
+      itemIds: string[],
+      targetPreset: PresetId,
+      targetRecipe: PipelineRecipe,
+      options?: {
+        passportSize?: PassportSize;
+        recipeByItemId?: Map<string, PipelineRecipe>;
+      }
+    ) => {
+      const currentJob = jobRef.current;
+      if (!currentJob || itemIds.length === 0) return;
+
+      const getRecipeForItem = (id: string) =>
+        options?.recipeByItemId?.get(id) ?? targetRecipe;
+
+      setJob((prev) =>
+        prev
+          ? {
+              ...prev,
+              items: prev.items.map((it) =>
+                itemIds.includes(it.itemId)
+                  ? { ...it, cloudState: 'processing', recipe: getRecipeForItem(it.itemId) }
+                  : it
+              ),
+            }
+          : prev
+      );
+      setAiStatusText('Cloud AI enhancing...');
+
+      try {
+        const ps = options?.passportSize ?? sheet.passportSize;
+        const responses = options?.recipeByItemId
+          ? await Promise.all(
+              itemIds.map((id) =>
+                processJobItems(
+                  currentJob.jobId,
+                  [id],
+                  targetPreset,
+                  getRecipeForItem(id),
+                  ps
+                )
+              )
+            )
+          : [
+              await processJobItems(
+                currentJob.jobId,
+                itemIds,
+                targetPreset,
+                targetRecipe,
+                ps
+              ),
+            ];
+
+        if (jobRef.current?.jobId !== currentJob.jobId) return;
+
+        const stamp = Date.now();
+        const resultMap = new Map(
+          responses.flatMap((r) => r.processed).map((p) => [p.itemId, p])
+        );
+        const maxDuration = Math.max(
+          0,
+          ...responses.map((r) => r.durationMs ?? 0)
+        );
+
+        setJob((prev) =>
+          prev
+            ? {
+                ...prev,
+                items: prev.items.map((it) => {
+                  const p = resultMap.get(it.itemId);
+                  if (!p) return it;
+                  const baseRec = getRecipeForItem(it.itemId);
+                  const sep = p.processedProxyUrl.includes('?') ? '&' : '?';
+                  const notes = Array.isArray(p.aiNotes)
+                    ? p.aiNotes.map(String)
+                    : typeof p.aiNotes === 'string' && p.aiNotes
+                      ? [p.aiNotes]
+                      : it.aiNotes;
+                  return {
+                    ...it,
+                    processedProxyUrl: `${p.processedProxyUrl}${sep}t=${stamp}`,
+                    detectedQuad: p.detectedQuad ?? it.detectedQuad,
+                    detectedType: p.detectedType ?? it.detectedType,
+                    detectedRotate90: p.detectedRotate90 ?? it.detectedRotate90,
+                    effectiveDpi: p.effectiveDpi,
+                    dpiStatus: p.dpiStatus,
+                    aiNotes: notes,
+                    cloudState: 'ready',
+                    recipe: {
+                      ...baseRec,
+                      quad: baseRec.quad ?? p.detectedQuad,
+                      rotate90:
+                        baseRec.autoOrient !== false &&
+                        baseRec.rotate90 === 0 &&
+                        typeof p.detectedRotate90 === 'number'
+                          ? p.detectedRotate90
+                          : baseRec.rotate90,
+                    },
+                  };
+                }),
+              }
+            : prev
+        );
+
+        // Auto-Classify & Auto-Orient UX notification + preset adaptation when Auto-Detect is ON
+        const allProc = responses.flatMap((r) => r.processed);
+        const firstProc = allProc[0];
+        if (
+          firstProc &&
+          autoDetectMode &&
+          !autoAdaptedItemIdsRef.current.has(firstProc.itemId)
+        ) {
+          for (const p of allProc) {
+            autoAdaptedItemIdsRef.current.add(p.itemId);
+          }
+          const anyId = allProc.some((p) => p.detectedType === 'id');
+          const totalCount = jobRef.current?.items.length ?? itemIds.length;
+          const detType = anyId ? 'id' : firstProc.detectedType;
+          const detRot = firstProc.detectedRotate90;
+          const typeLabel =
+            detType === 'id' ? 'ID Card' : detType === 'photo' ? 'Photo' : 'Document';
+          const rotSuffix = detRot ? ` · Auto-upright ${detRot}°` : '';
+          if (detType || detRot) {
+            showToast(`Auto-detected: ${typeLabel}${rotSuffix}`);
+          }
+          const shouldAutoSwitchToAadhaarPan =
+            totalCount >= 3 && anyId && targetPreset !== 'aadhaar-pan-a4';
+          if (
+            !manualModeLockedRef.current &&
+            ((detType && detType !== targetRecipe.mode) || shouldAutoSwitchToAadhaarPan)
+          ) {
+            const nextPreset: PresetId =
+              detType === 'id'
+                ? totalCount >= 3
+                  ? 'aadhaar-pan-a4'
+                  : 'id-fb-a4'
+                : detType === 'photo'
+                  ? targetPreset === 'passport-bg-4x6'
+                    ? 'passport-bg-4x6'
+                    : 'passport-8up-4x6'
+                  : 'doc-clean-a4';
+            const cfg = getPresetConfig(nextPreset, ps);
+            setBaseMode(detType ?? 'id');
+            setPreset(nextPreset);
+            setSheet((prevSheet) => ({ ...cfg.sheet, pageLayout: prevSheet.pageLayout }));
+
+            // Re-run process once with the auto-detected preset's color/bg/crop recipe
+            const targetIds =
+              nextPreset === 'aadhaar-pan-a4'
+                ? (jobRef.current?.items.slice(0, 4).map((i) => i.itemId) ?? itemIds)
+                : itemIds;
+            const adaptedRecipe: PipelineRecipe = {
+              ...createDefaultRecipe(detType ?? 'id'),
+              ...cfg.recipePatch,
+              mode: detType ?? 'id',
+              quad: undefined,
+              crop: undefined,
+              autoQuad: (detType ?? 'id') !== 'photo',
+              aiEnhance: true,
+            };
+            await runProcessRef.current(targetIds, nextPreset, adaptedRecipe, {
+              passportSize: cfg.sheet.passportSize,
+            });
+            return;
+          }
+        }
+
+        const sec = maxDuration ? (maxDuration / 1000).toFixed(1) : '0.8';
+        setAiStatusText(`Cloud AI Ready · ${sec}s`);
+      } catch (err) {
+        if (jobRef.current?.jobId !== currentJob.jobId) return;
+        setJob((prev) =>
+          prev
+            ? {
+                ...prev,
+                items: prev.items.map((it) =>
+                  itemIds.includes(it.itemId) ? { ...it, cloudState: 'error' } : it
+                ),
+              }
+            : prev
+        );
+        setAiStatusText('Cloud AI Error');
+        showToast(err instanceof Error ? err.message : 'Cloud AI processing failed');
+      }
+    },
+    [autoDetectMode, sheet.passportSize, showToast]
+  );
+
+  const runProcessRef = useRef(runProcess);
+  runProcessRef.current = runProcess;
+
+  // Merge newly synced items from server without clobbering local recipes/slots
+  // and auto-process newly arrived QR uploads + assign front/back slots in doc/id mode
+  const syncJobFromServer = useCallback(async (jobId: string) => {
+    try {
+      const latest = await getJob(jobId);
+      // Guard against stale response arriving after End & Wipe
+      if (jobRef.current?.jobId !== jobId) return;
+
+      if (typeof latest.ttlSecondsRemaining === 'number') {
+        setTtlRemaining(latest.ttlSecondsRemaining);
+      }
+
+      const prevJob = jobRef.current;
+      const existingMap = new Map((prevJob?.items ?? []).map((it) => [it.itemId, it]));
+      const newlyArrivedIds: string[] = [];
+
+      let hasFront =
+        (prevJob?.items ?? []).some((i) => i.slot === 'front') ||
+        latest.items.some((i) => i.slot === 'front');
+      let hasBack =
+        (prevJob?.items ?? []).some((i) => i.slot === 'back') ||
+        latest.items.some((i) => i.slot === 'back');
+
+      const autoRecipe: PipelineRecipe = {
+        ...createDefaultRecipe(baseMode),
+        ...getPresetConfig(preset, sheet.passportSize).recipePatch,
+        mode: baseMode,
+        quad: undefined,
+        crop: undefined,
+        autoQuad: true,
+        aiEnhance: true,
+      };
+
+      const mergedItems: JobItem[] = [];
+      for (const srv of latest.items) {
+        const local = existingMap.get(srv.itemId);
+        if (local) {
+          mergedItems.push({
+            ...srv,
+            slot: local.slot ?? srv.slot,
+            recipe: local.recipe,
+            processedProxyUrl: local.processedProxyUrl ?? srv.processedProxyUrl,
+            detectedQuad: local.detectedQuad ?? srv.detectedQuad,
+            effectiveDpi: local.effectiveDpi ?? srv.effectiveDpi,
+            dpiStatus: local.dpiStatus ?? srv.dpiStatus,
+            cloudState: local.cloudState,
+          });
+        } else {
+          let assignedSlot: SlotType | undefined = srv.slot;
+          if (!assignedSlot && (baseMode === 'doc' || baseMode === 'id')) {
+            if (!hasFront) {
+              assignedSlot = 'front';
+              hasFront = true;
+            } else if (!hasBack) {
+              assignedSlot = 'back';
+              hasBack = true;
+            }
+            if (assignedSlot) {
+              updateItemSlot(jobId, srv.itemId, assignedSlot).catch(() => undefined);
+            }
+          }
+          // Skip auto-process while a local uploadFiles/clipboard call is in flight (it handles its own batch)
+          if (
+            uploadingInFlightRef.current === 0 &&
+            !autoProcessedIdsRef.current.has(srv.itemId) &&
+            !srv.processedProxyUrl
+          ) {
+            autoProcessedIdsRef.current.add(srv.itemId);
+            newlyArrivedIds.push(srv.itemId);
+          }
+          mergedItems.push({
+            ...srv,
+            slot: assignedSlot,
+            recipe: autoRecipe,
+          });
+        }
+      }
+
+      if (jobRef.current?.jobId !== jobId) return;
+      setJob((prev) => {
+        if (!prev || prev.jobId !== jobId) return prev;
+        return { ...latest, items: mergedItems };
+      });
+      setActiveItemId((curr) => {
+        if (curr) return curr;
+        return latest.items[0]?.itemId ?? null;
+      });
+
+      if (newlyArrivedIds.length > 0) {
+        await runProcess(newlyArrivedIds, preset, autoRecipe);
+      }
+    } catch {
+      // Silent retry on next poll/event
+    }
+  }, [baseMode, preset, runProcess, sheet.passportSize]);
+
+  const syncJobRef = useRef(syncJobFromServer);
+  syncJobRef.current = syncJobFromServer;
+
+  // SSE + polling fallback for live Mobile QR uploads (depends strictly on jobId so EventSource stays stable)
+  useEffect(() => {
+    const activeJobId = job?.jobId;
+    if (!activeJobId) return;
+    const unsub = subscribeJobEvents(activeJobId, () => {
+      syncJobRef.current(activeJobId);
+    });
+    const poll = setInterval(() => {
+      syncJobRef.current(activeJobId);
+    }, 3500);
+    return () => {
+      unsub();
+      clearInterval(poll);
+    };
+  }, [job?.jobId]);
+
+  const activeItem = useMemo(() => {
+    if (!job) return null;
+    return job.items.find((i) => i.itemId === activeItemId) ?? job.items[0] ?? null;
+  }, [job, activeItemId]);
+
+  const activeRecipe: PipelineRecipe = useMemo(() => {
+    return activeItem?.recipe ?? createDefaultRecipe(baseMode);
+  }, [activeItem, baseMode]);
+
+  // Build render-sheet payload cleanly
+  const buildSheetPayload = useCallback(
+    (format: RenderSheetPayload['format']): RenderSheetPayload => {
+      const items = jobRef.current?.items ?? [];
+      const frontItem = items.find((i) => i.slot === 'front') ?? items[0];
+      const backItem =
+        items.find((i) => i.slot === 'back') ??
+        items.find((i) => i.itemId !== frontItem?.itemId) ??
+        items[1];
+
+      const isDualSidePreset =
+        preset === 'doc-clean-a4' ||
+        preset === 'doc-color-a4' ||
+        preset === 'id-fb-a4' ||
+        preset === 'id-fb-4x6';
+
+      const useBothSides =
+        sheet.pageLayout === 'both-sides' ||
+        sheet.pageLayout === 'side-by-side' ||
+        sheet.pageLayout === 'up-down' ||
+        (sheet.pageLayout === 'auto' && items.length >= 2 && isDualSidePreset);
+
+      let itemIds: string[] = [];
+
+      if (format === 'batch-pdf') {
+        itemIds = items.map((i) => i.itemId);
+      } else if (preset === 'aadhaar-pan-a4') {
+        itemIds = items.slice(0, 4).map((i) => i.itemId);
+      } else if (useBothSides && items.length >= 2) {
+        itemIds = Array.from(
+          new Set([frontItem?.itemId, backItem?.itemId].filter(Boolean) as string[])
+        );
+      } else if (sheet.pageLayout === 'single-side' && isDualSidePreset) {
+        const singleId =
+          preset === 'id-fb-a4' || preset === 'id-fb-4x6'
+            ? frontItem?.itemId ?? activeItem?.itemId ?? items[0]?.itemId
+            : activeItem?.itemId ?? frontItem?.itemId ?? items[0]?.itemId;
+        if (singleId) itemIds = [singleId];
+      } else if (activeItem) {
+        itemIds = [activeItem.itemId];
+      } else if (items[0]) {
+        itemIds = [items[0].itemId];
+      }
+
+      const activeProfile =
+        printerProfiles.find((p) => p.id === activeProfileId) ?? null;
+
+      return {
+        preset,
+        paper: sheet.paper,
+        passportSize: sheet.passportSize,
+        pageLayout: sheet.pageLayout,
+        pack2UpPerSheet: Boolean(sheet.pack2UpPerSheet),
+        copies: sheet.copies,
+        marginMm: sheet.marginMm,
+        bleedMm: sheet.bleedMm,
+        cutMarks: sheet.cutMarks,
+        borderless: sheet.borderless,
+        fitMode: sheet.fitMode,
+        format,
+        itemIds,
+        printerProfileId: activeProfile?.id,
+        offsetXmm: activeProfile?.offsetXmm,
+        offsetYmm: activeProfile?.offsetYmm,
+      };
+    },
+    [activeItem, activeProfileId, preset, printerProfiles, sheet]
+  );
+
+  const fetchSheetPreview = useCallback(async () => {
+    const currentJob = jobRef.current;
+    if (!currentJob || currentJob.items.length === 0) {
+      setSheetPreviewUrl(null);
+      return;
+    }
+    sheetPreviewAbortRef.current?.abort();
+    const controller = new AbortController();
+    sheetPreviewAbortRef.current = controller;
+
+    setSheetPreviewLoading(true);
+    setSheetPreviewError(null);
+    try {
+      const blob = await renderSheetBlob(
+        currentJob.jobId,
+        buildSheetPayload('preview-png'),
+        controller.signal
+      );
+      if (controller.signal.aborted) return;
+      const url = URL.createObjectURL(blob);
+      if (sheetPreviewUrlRef.current) {
+        URL.revokeObjectURL(sheetPreviewUrlRef.current);
+      }
+      sheetPreviewUrlRef.current = url;
+      setSheetPreviewUrl(url);
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      setSheetPreviewError(
+        err instanceof Error ? err.message : 'Failed to render sheet preview'
+      );
+    } finally {
+      if (!controller.signal.aborted) {
+        setSheetPreviewLoading(false);
+      }
+    }
+  }, [buildSheetPayload]);
+
+  const fetchSheetPreviewRef = useRef(fetchSheetPreview);
+  fetchSheetPreviewRef.current = fetchSheetPreview;
+
+  const slotSignature = (job?.items ?? [])
+    .map((i) => `${i.itemId}:${i.slot ?? ''}`)
+    .join(',');
+
+  // Auto-refresh Sheet Print Preview cleanly once per change (debounced + abort-safe)
+  useEffect(() => {
+    if (viewMode !== 'sheet') return;
+    const t = setTimeout(() => {
+      fetchSheetPreviewRef.current();
+    }, 80);
+    return () => {
+      clearTimeout(t);
+    };
+  }, [
+    viewMode,
+    preset,
+    sheet.paper,
+    sheet.copies,
+    sheet.passportSize,
+    sheet.pageLayout,
+    sheet.marginMm,
+    sheet.bleedMm,
+    sheet.cutMarks,
+    sheet.borderless,
+    sheet.fitMode,
+    activeItem?.itemId,
+    activeItem?.processedProxyUrl,
+    slotSignature,
+  ]);
+
+  // Upload handlers
+  const handleFilesAdded = useCallback(
+    async (files: File[]) => {
+      const currentJob = jobRef.current;
+      if (!currentJob || files.length === 0) return;
+      uploadingInFlightRef.current += 1;
+      setAiStatusText('Uploading to Cloud...');
+      try {
+        const uploaded = await uploadFiles(currentJob.jobId, files);
+        if (uploaded.length === 0 || jobRef.current?.jobId !== currentJob.jobId) return;
+
+        // Auto-assign front/back slots in doc and id modes on both client and server
+        const existingItems = jobRef.current.items;
+        let hasFront = existingItems.some((i) => i.slot === 'front');
+        let hasBack = existingItems.some((i) => i.slot === 'back');
+
+        // Auto-select Aadhaar + PAN side-by-side A4 when 3 or 4 doc/id items are uploaded together
+        const totalItemsCount = existingItems.length + uploaded.length;
+        const shouldAutoAadhaarPan =
+          autoDetectMode &&
+          !manualModeLockedRef.current &&
+          totalItemsCount >= 3 &&
+          totalItemsCount <= 4 &&
+          baseMode !== 'photo';
+
+        const effectivePreset: PresetId = shouldAutoAadhaarPan ? 'aadhaar-pan-a4' : preset;
+        const effectiveMode: BaseMode = shouldAutoAadhaarPan ? 'id' : baseMode;
+        if (shouldAutoAadhaarPan) {
+          setBaseMode('id');
+          setPreset('aadhaar-pan-a4');
+          setSheet(getPresetConfig('aadhaar-pan-a4', sheet.passportSize).sheet);
+        }
+
+        const prepared = await Promise.all(
+          uploaded.map(async (item) => {
+            autoProcessedIdsRef.current.add(item.itemId);
+            let assignedSlot: SlotType | undefined = item.slot;
+            if (
+              !assignedSlot &&
+              (effectiveMode === 'id' ||
+                effectiveMode === 'doc' ||
+                effectivePreset === 'id-fb-a4' ||
+                effectivePreset === 'id-fb-4x6' ||
+                effectivePreset === 'doc-clean-a4' ||
+                effectivePreset === 'doc-color-a4' ||
+                effectivePreset === 'aadhaar-pan-a4')
+            ) {
+              if (!hasFront) {
+                assignedSlot = 'front';
+                hasFront = true;
+              } else if (!hasBack) {
+                assignedSlot = 'back';
+                hasBack = true;
+              }
+              if (assignedSlot) {
+                await updateItemSlot(currentJob.jobId, item.itemId, assignedSlot).catch(() => undefined);
+              }
+            }
+            const recipe: PipelineRecipe = {
+              ...createDefaultRecipe(effectiveMode),
+              ...getPresetConfig(effectivePreset, sheet.passportSize).recipePatch,
+              mode: effectiveMode,
+              quad: undefined,
+              crop: undefined,
+              autoQuad: true,
+              aiEnhance: true,
+            };
+            return { ...item, slot: assignedSlot, recipe };
+          })
+        );
+
+        setJob((prev) => {
+          if (!prev || prev.jobId !== currentJob.jobId) return prev;
+          const prevIds = new Set(prev.items.map((i) => i.itemId));
+          const dedupedNew = prepared.filter((p) => !prevIds.has(p.itemId));
+          const merged = prev.items.map((existing) => {
+            const match = prepared.find((p) => p.itemId === existing.itemId);
+            return match ? { ...existing, slot: match.slot ?? existing.slot, recipe: match.recipe } : existing;
+          });
+          return {
+            ...prev,
+            items: [...merged, ...dedupedNew],
+          };
+        });
+        const firstNew = prepared[0];
+        setActiveItemId(firstNew.itemId);
+
+        // Immediately trigger Cloud AI Auto-Process (with quad: undefined so each item auto-detects)
+        await runProcess(
+          prepared.map((p) => p.itemId),
+          effectivePreset,
+          prepared[0].recipe
+        );
+      } catch (err) {
+        setAiStatusText('Upload Failed');
+        showToast(err instanceof Error ? err.message : 'Upload failed');
+      } finally {
+        uploadingInFlightRef.current = Math.max(0, uploadingInFlightRef.current - 1);
+      }
+    },
+    [autoDetectMode, baseMode, preset, runProcess, sheet.passportSize, showToast]
+  );
+
+  // Paste handler (Ctrl+V anywhere)
+  const handleClipboardImage = useCallback(
+    async (blob: Blob, filename = `paste-${Date.now()}.png`) => {
+      const currentJob = jobRef.current;
+      if (!currentJob) return;
+      const reader = new FileReader();
+      reader.onload = async () => {
+        const dataUrl = String(reader.result || '');
+        if (!dataUrl) return;
+        uploadingInFlightRef.current += 1;
+        setAiStatusText('Uploading pasted image...');
+        try {
+          const uploaded = await uploadDataUrl(currentJob.jobId, dataUrl, filename);
+          if (uploaded.length === 0 || jobRef.current?.jobId !== currentJob.jobId) return;
+
+          const existingItems = jobRef.current.items;
+          let hasFront = existingItems.some((i) => i.slot === 'front');
+          let hasBack = existingItems.some((i) => i.slot === 'back');
+
+          const recipe: PipelineRecipe = {
+            ...createDefaultRecipe(baseMode),
+            ...getPresetConfig(preset, sheet.passportSize).recipePatch,
+            mode: baseMode,
+            quad: undefined,
+            crop: undefined,
+            autoQuad: true,
+            aiEnhance: true,
+          };
+          const prepared = await Promise.all(
+            uploaded.map(async (u) => {
+              autoProcessedIdsRef.current.add(u.itemId);
+              let assignedSlot: SlotType | undefined = u.slot;
+              if (!assignedSlot && (baseMode === 'id' || baseMode === 'doc')) {
+                if (!hasFront) {
+                  assignedSlot = 'front';
+                  hasFront = true;
+                } else if (!hasBack) {
+                  assignedSlot = 'back';
+                  hasBack = true;
+                }
+                if (assignedSlot) {
+                  await updateItemSlot(currentJob.jobId, u.itemId, assignedSlot).catch(() => undefined);
+                }
+              }
+              return { ...u, slot: assignedSlot, recipe };
+            })
+          );
+          setJob((prev) => {
+            if (!prev || prev.jobId !== currentJob.jobId) return prev;
+            const prevIds = new Set(prev.items.map((i) => i.itemId));
+            const dedupedNew = prepared.filter((p) => !prevIds.has(p.itemId));
+            return { ...prev, items: [...prev.items, ...dedupedNew] };
+          });
+          setActiveItemId(prepared[0].itemId);
+          await runProcess(
+            prepared.map((p) => p.itemId),
+            preset,
+            recipe
+          );
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : 'Paste upload failed');
+        } finally {
+          uploadingInFlightRef.current = Math.max(0, uploadingInFlightRef.current - 1);
+        }
+      };
+      reader.readAsDataURL(blob);
+    },
+    [activeItem?.recipe.watermark, baseMode, preset, runProcess, sheet.passportSize, showToast]
+  );
+
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      for (const item of Array.from(items)) {
+        if (item.type.startsWith('image/')) {
+          const blob = item.getAsFile();
+          if (blob) {
+            e.preventDefault();
+            handleClipboardImage(blob);
+            return;
+          }
+        }
+      }
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [handleClipboardImage]);
+
+  const handlePasteButton = useCallback(async () => {
+    try {
+      if (navigator.clipboard && 'read' in navigator.clipboard) {
+        const items = await navigator.clipboard.read();
+        for (const clipItem of items) {
+          const imgType = clipItem.types.find((t) => t.startsWith('image/'));
+          if (imgType) {
+            const blob = await clipItem.getType(imgType);
+            await handleClipboardImage(blob);
+            return;
+          }
+        }
+      }
+      showToast('No image in clipboard — copy an image or press Ctrl+V.');
+    } catch {
+      showToast('Press Ctrl+V directly in the window to paste clipboard images.');
+    }
+  }, [handleClipboardImage, showToast]);
+
+  // Mode, Preset & Recipe handlers
+  const handleSelectPreset = useCallback(
+    (presetId: PresetId) => {
+      manualModeLockedRef.current = true;
+      const cfg = getPresetConfig(presetId, sheet.passportSize);
+      setPreset(presetId);
+      setBaseMode(cfg.mode);
+      setSheet(cfg.sheet);
+      setShowHandles(false);
+
+      const currentItems = jobRef.current?.items ?? [];
+      if (currentItems.length > 0 && activeItem) {
+        const isMultiDual =
+          presetId === 'id-fb-a4' ||
+          presetId === 'id-fb-4x6' ||
+          presetId === 'doc-clean-a4' ||
+          presetId === 'doc-color-a4';
+        const idsToProcess =
+          presetId === 'aadhaar-pan-a4'
+            ? currentItems.slice(0, 4).map((i) => i.itemId)
+            : isMultiDual
+              ? currentItems.slice(0, 2).map((i) => i.itemId)
+              : [activeItem.itemId];
+
+        const recipeByItemId = new Map<string, PipelineRecipe>();
+        for (const it of currentItems) {
+          if (!idsToProcess.includes(it.itemId)) continue;
+          recipeByItemId.set(it.itemId, {
+            ...it.recipe,
+            ...cfg.recipePatch,
+            mode: cfg.mode,
+            // Preserve each item's own quad/crop (or leave undefined for photo)
+            quad: cfg.mode === 'photo' ? undefined : it.recipe.quad,
+            crop: cfg.mode === 'photo' ? it.recipe.crop : undefined,
+          });
+        }
+
+        const primaryRecipe =
+          recipeByItemId.get(activeItem.itemId) ?? activeItem.recipe;
+
+        setJob((prev) =>
+          prev
+            ? {
+                ...prev,
+                items: prev.items.map((it) => {
+                  const updated = recipeByItemId.get(it.itemId);
+                  return updated ? { ...it, recipe: updated } : it;
+                }),
+              }
+            : prev
+        );
+
+        runProcess(idsToProcess, presetId, primaryRecipe, {
+          passportSize: cfg.sheet.passportSize,
+          recipeByItemId,
+        });
+      }
+    },
+    [activeItem, runProcess, sheet.passportSize]
+  );
+
+  const handleChangeMode = useCallback(
+    (mode: BaseMode) => {
+      manualModeLockedRef.current = true;
+      setBaseMode(mode);
+      if (activeItem) {
+        const nextRecipe: PipelineRecipe = {
+          ...activeItem.recipe,
+          mode,
+          docMode: mode === 'doc' ? activeItem.recipe.docMode : 'color-preserve',
+        };
+        setJob((prev) =>
+          prev
+            ? {
+                ...prev,
+                items: prev.items.map((it) =>
+                  it.itemId === activeItem.itemId ? { ...it, recipe: nextRecipe } : it
+                ),
+              }
+            : prev
+        );
+      }
+    },
+    [activeItem]
+  );
+
+  const handleChangePassportSize = useCallback(
+    (size: PassportSize) => {
+      const targetPreset =
+        preset === 'passport-bg-4x6' ? 'passport-bg-4x6' : 'passport-8up-4x6';
+      const cfg = getPresetConfig(targetPreset, size);
+      setSheet(cfg.sheet);
+      if (activeItem) {
+        runProcess([activeItem.itemId], targetPreset, activeItem.recipe, {
+          passportSize: size,
+        });
+      }
+    },
+    [activeItem, preset, runProcess]
+  );
+
+  const handleUpdateRecipe = useCallback(
+    (patch: Partial<PipelineRecipe>, triggerProcess = true) => {
+      if (!activeItem) return;
+      const nextRecipe: PipelineRecipe = {
+        ...activeItem.recipe,
+        ...patch,
+      };
+      setJob((prev) =>
+        prev
+          ? {
+              ...prev,
+              items: prev.items.map((it) =>
+                it.itemId === activeItem.itemId ? { ...it, recipe: nextRecipe } : it
+              ),
+            }
+          : prev
+      );
+      if (triggerProcess) {
+        runProcess([activeItem.itemId], preset, nextRecipe);
+      }
+    },
+    [activeItem, preset, runProcess]
+  );
+
+  const handleResetAdjustments = useCallback(() => {
+    if (!activeItem) return;
+    const def = createDefaultRecipe(baseMode);
+    const nextRecipe: PipelineRecipe = {
+      ...activeItem.recipe,
+      brightness: def.brightness,
+      contrast: def.contrast,
+      exposure: def.exposure,
+      saturation: def.saturation,
+      warmth: def.warmth,
+      sharpen: def.sharpen,
+      deshadow: def.deshadow,
+      straightenDeg: 0,
+      rotate90: 0,
+      flipH: false,
+    };
+    setJob((prev) =>
+      prev
+        ? {
+            ...prev,
+            items: prev.items.map((it) =>
+              it.itemId === activeItem.itemId ? { ...it, recipe: nextRecipe } : it
+            ),
+          }
+        : prev
+    );
+    runProcess([activeItem.itemId], preset, nextRecipe);
+  }, [activeItem, baseMode, preset, runProcess]);
+
+  // Re-run Cloud AI Auto-Process (A): clears quad/crop so server re-detects & exits Manual Crop
+  const handleRunAutoProcess = useCallback(() => {
+    if (!activeItem) return;
+    setShowHandles(false);
+    const autoRecipe: PipelineRecipe = {
+      ...activeItem.recipe,
+      quad: undefined,
+      crop: undefined,
+      autoQuad: activeItem.recipe.mode !== 'photo',
+      aiEnhance: true,
+    };
+    setJob((prev) =>
+      prev
+        ? {
+            ...prev,
+            items: prev.items.map((it) =>
+              it.itemId === activeItem.itemId ? { ...it, recipe: autoRecipe } : it
+            ),
+          }
+        : prev
+    );
+    runProcess([activeItem.itemId], preset, autoRecipe);
+  }, [activeItem, preset, runProcess]);
+
+  // Apply manual adjustments/crop from RightInspector & exit Manual Crop to show /processed result
+  const handleApplyManualProcess = useCallback(() => {
+    if (!activeItem) return;
+    setShowHandles(false);
+    runProcess([activeItem.itemId], preset, activeItem.recipe);
+  }, [activeItem, preset, runProcess]);
+
+  // Apply geometry drag from CenterLiveCanvas without forcing Manual Crop closed mid-edit
+  const handleApplyGeometry = useCallback(() => {
+    if (!activeItem) return;
+    runProcess([activeItem.itemId], preset, activeItem.recipe);
+  }, [activeItem, preset, runProcess]);
+
+  const handleAssignSlot = useCallback(
+    (itemId: string, slot: SlotType | undefined) => {
+      const currentJob = jobRef.current;
+      setJob((prev) =>
+        prev
+          ? {
+              ...prev,
+              items: prev.items.map((it) => {
+                if (it.itemId === itemId) return { ...it, slot };
+                // Ensure uniqueness for front / back
+                if (slot && it.slot === slot) return { ...it, slot: undefined };
+                return it;
+              }),
+            }
+          : prev
+      );
+      if (currentJob) {
+        updateItemSlot(currentJob.jobId, itemId, slot ?? null).catch(() => undefined);
+      }
+    },
+    []
+  );
+
+  const handleSwapFrontBack = useCallback(async () => {
+    const currentJob = jobRef.current;
+    if (!currentJob || currentJob.items.length < 2) return;
+    const frontItem = currentJob.items.find((i) => i.slot === 'front') ?? currentJob.items[0];
+    const backItem =
+      currentJob.items.find((i) => i.slot === 'back') ??
+      currentJob.items.find((i) => i.itemId !== frontItem?.itemId);
+    if (!frontItem || !backItem || frontItem.itemId === backItem.itemId) return;
+
+    setJob((prev) =>
+      prev
+        ? {
+            ...prev,
+            items: prev.items.map((it) => {
+              if (it.itemId === frontItem.itemId) return { ...it, slot: 'back' };
+              if (it.itemId === backItem.itemId) return { ...it, slot: 'front' };
+              return it;
+            }),
+          }
+        : prev
+    );
+
+    await updateItemSlot(currentJob.jobId, frontItem.itemId, 'back').catch(() => undefined);
+    await updateItemSlot(currentJob.jobId, backItem.itemId, 'front').catch(() => undefined);
+
+    if (viewMode === 'sheet') {
+      fetchSheetPreview();
+    }
+  }, [fetchSheetPreview, viewMode]);
+
+  const handleSplitItem = useCallback(
+    async (itemId: string) => {
+      const currentJob = jobRef.current;
+      if (!currentJob) return;
+      setAiStatusText('Splitting 2-in-1 image...');
+      try {
+        const { items: splitHalves, allItems } = await splitJobItem(
+          currentJob.jobId,
+          itemId,
+          'auto'
+        );
+        if (jobRef.current?.jobId !== currentJob.jobId) return;
+
+        const targetMode: BaseMode = baseMode === 'photo' ? 'id' : baseMode;
+        if (baseMode === 'photo') {
+          setBaseMode('id');
+          setPreset('id-fb-a4');
+          setSheet(getPresetConfig('id-fb-a4', sheet.passportSize).sheet);
+        }
+
+        const baseRecipe: PipelineRecipe = {
+          ...createDefaultRecipe(targetMode),
+          ...getPresetConfig(baseMode === 'photo' ? 'id-fb-a4' : preset, sheet.passportSize)
+            .recipePatch,
+          mode: targetMode,
+          quad: undefined,
+          crop: undefined,
+          autoQuad: true,
+          aiEnhance: true,
+          watermark: activeItem?.recipe.watermark ?? 'none',
+        };
+
+        const existingMap = new Map(currentJob.items.map((it) => [it.itemId, it]));
+        const nextItems: JobItem[] = (allItems.length > 0 ? allItems : splitHalves).map(
+          (srv) => {
+            autoProcessedIdsRef.current.add(srv.itemId);
+            const prevLocal = existingMap.get(srv.itemId);
+            if (prevLocal) {
+              return { ...srv, slot: srv.slot ?? prevLocal.slot, recipe: prevLocal.recipe };
+            }
+            return { ...srv, recipe: baseRecipe };
+          }
+        );
+
+        setJob((prev) =>
+          prev && prev.jobId === currentJob.jobId
+            ? { ...prev, items: nextItems }
+            : prev
+        );
+        const firstSplit = splitHalves[0] ?? nextItems[0];
+        if (firstSplit) setActiveItemId(firstSplit.itemId);
+
+        const toProcess = (splitHalves.length > 0 ? splitHalves : nextItems).map(
+          (i) => i.itemId
+        );
+        await runProcess(toProcess, baseMode === 'photo' ? 'id-fb-a4' : preset, baseRecipe);
+        showToast('Split 2-in-1 into Front & Back on same page.');
+      } catch (err) {
+        setAiStatusText('Split Failed');
+        showToast(err instanceof Error ? err.message : 'Split 2-in-1 failed');
+      }
+    },
+    [activeItem?.recipe.watermark, baseMode, preset, runProcess, sheet.passportSize, showToast]
+  );
+
+  const handleScanWia = useCallback(async () => {
+    const currentJob = jobRef.current;
+    if (!currentJob) return;
+    setScanning(true);
+    try {
+      const res = await scanWithWia(currentJob.jobId);
+      if (!res.available || res.items.length === 0) {
+        showToast(
+          res.reason
+            ? `${res.reason} — opening file picker.`
+            : 'No WIA scanner detected — opening file picker.'
+        );
+        fileInputRef.current?.click();
+        return;
+      }
+
+      const recipe: PipelineRecipe = {
+        ...createDefaultRecipe(baseMode),
+        ...getPresetConfig(preset, sheet.passportSize).recipePatch,
+        mode: baseMode,
+        quad: undefined,
+        crop: undefined,
+        autoQuad: true,
+        aiEnhance: true,
+      };
+      const prepared = res.items.map((it) => {
+        autoProcessedIdsRef.current.add(it.itemId);
+        return { ...it, recipe };
+      });
+      setJob((prev) =>
+        prev && prev.jobId === currentJob.jobId
+          ? { ...prev, items: [...prev.items, ...prepared] }
+          : prev
+      );
+      setActiveItemId(prepared[0].itemId);
+      await runProcess(
+        prepared.map((p) => p.itemId),
+        preset,
+        recipe
+      );
+    } catch {
+      showToast('Scanner unavailable — opening file picker.');
+      fileInputRef.current?.click();
+    } finally {
+      setScanning(false);
+    }
+  }, [baseMode, preset, runProcess, sheet.passportSize, showToast]);
+
+  const handleSelectProfile = useCallback(
+    (profileId: string) => {
+      setActiveProfileId(profileId);
+      const prof = printerProfiles.find((p) => p.id === profileId);
+      if (prof) {
+        setSheet((prev) => ({
+          ...prev,
+          paper: prof.paper,
+          borderless: prof.borderless,
+        }));
+      }
+    },
+    [printerProfiles]
+  );
+
+  const handleSaveProfile = useCallback(
+    async (profile: Omit<PrinterProfile, 'id'>) => {
+      const updated = await saveShopProfile(profile);
+      setPrinterProfiles(updated);
+      if (updated.length > 0) {
+        setActiveProfileId(updated[updated.length - 1].id);
+      }
+      showToast(`Saved printer profile "${profile.name}".`);
+    },
+    [showToast]
+  );
+
+  const handleDeleteProfile = useCallback(
+    async (id: string) => {
+      const updated = await deleteShopProfile(id);
+      setPrinterProfiles(updated);
+      setActiveProfileId((curr) => (curr === id ? updated[0]?.id ?? null : curr));
+    },
+    []
+  );
+
+  const handleRemoveItem = useCallback((itemId: string) => {
+    const currentJob = jobRef.current;
+    setJob((prev) => {
+      if (!prev) return prev;
+      const nextItems = prev.items.filter((i) => i.itemId !== itemId);
+      setActiveItemId((curr) => (curr === itemId ? nextItems[0]?.itemId ?? null : curr));
+      return { ...prev, items: nextItems };
+    });
+    if (currentJob) {
+      removeJobItem(currentJob.jobId, itemId).catch(() => undefined);
+    }
+  }, []);
+
+  // Print Now (300 DPI PDF into hidden iframe -> trigger print)
+  const handlePrintNow = useCallback(async () => {
+    const currentJob = jobRef.current;
+    if (!currentJob || currentJob.items.length === 0) return;
+    setPrinting(true);
+    try {
+      const pdfBlob = await renderSheetBlob(currentJob.jobId, buildSheetPayload('pdf'));
+      if (printBlobUrlRef.current) {
+        URL.revokeObjectURL(printBlobUrlRef.current);
+      }
+      const pdfUrl = URL.createObjectURL(pdfBlob);
+      printBlobUrlRef.current = pdfUrl;
+
+      const iframe = printIframeRef.current;
+      if (iframe) {
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          setPrinting(false);
+        };
+        iframe.onload = () => {
+          finish();
+          refreshShopData();
+          try {
+            iframe.contentWindow?.focus();
+            iframe.contentWindow?.print();
+          } catch {
+            window.open(pdfUrl, '_blank');
+          }
+        };
+        iframe.onerror = () => {
+          finish();
+          window.open(pdfUrl, '_blank');
+        };
+        setTimeout(finish, 4000);
+        iframe.src = pdfUrl;
+      } else {
+        setPrinting(false);
+        window.open(pdfUrl, '_blank');
+      }
+    } catch (err) {
+      setPrinting(false);
+      showToast(err instanceof Error ? err.message : 'Print generation failed');
+    }
+  }, [buildSheetPayload, showToast]);
+
+  // Export PDF, Batch PDF, or JPG
+  const handleExport = useCallback(
+    async (format: 'pdf' | 'jpeg' | 'batch-pdf') => {
+      const currentJob = jobRef.current;
+      if (!currentJob || currentJob.items.length === 0) return;
+      setExporting(format);
+      try {
+        const blob = await renderSheetBlob(currentJob.jobId, buildSheetPayload(format));
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        const ext = format === 'jpeg' ? 'jpg' : 'pdf';
+        const suffix = format === 'batch-pdf' ? 'batch' : sheet.paper;
+        a.download = `docprint-${currentJob.jobId.slice(0, 8)}-${suffix}.${ext}`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 5000);
+        refreshShopData();
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : `Export ${format.toUpperCase()} failed`);
+      } finally {
+        setExporting(null);
+      }
+    },
+    [buildSheetPayload, refreshShopData, sheet.paper, showToast]
+  );
+
+  // End & Wipe
+  const handleEndAndWipe = useCallback(async () => {
+    const currentJob = jobRef.current;
+    setWiping(true);
+    // Clear active job state first so SSE/polling stops before deleting on server
+    setJob(null);
+    setActiveItemId(null);
+    setViewMode('edit');
+    try {
+      if (currentJob?.jobId) {
+        await wipeJob(currentJob.jobId);
+      }
+      await initNewJob();
+      showToast('Session wiped from cloud — fresh job ready.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Failed to wipe job');
+    } finally {
+      setWiping(false);
+    }
+  }, [initNewJob, showToast]);
+
+  // Keyboard Shortcuts
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isTextInput =
+        target &&
+        (target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          (target.tagName === 'INPUT' && (target as HTMLInputElement).type !== 'range'));
+
+      // Global Ctrl shortcuts always active
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'w') {
+        e.preventDefault();
+        handleEndAndWipe();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        handleScanWia();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'o') {
+        e.preventDefault();
+        fileInputRef.current?.click();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'p') {
+        e.preventDefault();
+        handlePrintNow();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        handleExport('pdf');
+        return;
+      }
+
+      if (isTextInput || e.ctrlKey || e.metaKey || e.altKey) return;
+
+      if (e.code === 'Space') {
+        e.preventDefault();
+        if (!e.repeat) setHoldBefore(true);
+        return;
+      }
+
+      const key = e.key.toLowerCase();
+      if (key === 'q') {
+        e.preventDefault();
+        setQrModalOpen((v) => !v);
+      } else if (key === 'p') {
+        e.preventDefault();
+        setViewMode((v) => (v === 'edit' ? 'sheet' : 'edit'));
+      } else if (key === 'a') {
+        e.preventDefault();
+        handleRunAutoProcess();
+      } else if (key === 'c') {
+        e.preventDefault();
+        setShowHandles((v) => !v);
+      } else if (key === 'r') {
+        e.preventDefault();
+        if (activeItem) {
+          const delta = e.shiftKey ? 270 : 90;
+          handleUpdateRecipe(
+            { rotate90: (((activeItem.recipe.rotate90 + delta) % 360) as 0 | 90 | 180 | 270) },
+            true
+          );
+        }
+      } else if (key === '1') {
+        handleSelectPreset('doc-clean-a4');
+      } else if (key === '2') {
+        handleSelectPreset('doc-color-a4');
+      } else if (key === '3') {
+        handleSelectPreset('id-fb-a4');
+      } else if (key === '4') {
+        handleSelectPreset('passport-8up-4x6');
+      } else if (key === '5') {
+        handleSelectPreset('photo-4x6');
+      } else if (key === '6') {
+        handleSelectPreset('aadhaar-pan-a4');
+      } else if (key === '7') {
+        handleSelectPreset('passport-bg-4x6');
+      }
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space') {
+        setHoldBefore(false);
+      }
+    };
+
+    const onWindowBlur = () => {
+      setHoldBefore(false);
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onWindowBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onWindowBlur);
+    };
+  }, [
+    activeItem,
+    handleEndAndWipe,
+    handleExport,
+    handlePrintNow,
+    handleRunAutoProcess,
+    handleScanWia,
+    handleSelectPreset,
+    handleUpdateRecipe,
+  ]);
+
+  const activeIsLowDpi = useMemo(() => {
+    if (!activeItem) return false;
+    if (activeItem.dpiStatus) return activeItem.dpiStatus === 'low';
+    return (
+      estimateEffectiveDpi(
+        activeItem.width,
+        activeItem.height,
+        sheet.paper,
+        preset,
+        sheet.passportSize
+      ).status === 'low'
+    );
+  }, [activeItem, preset, sheet.paper, sheet.passportSize]);
+
+  return (
+    <div className="h-screen w-screen flex flex-col bg-[#F1F5F9] text-[#0F172A] overflow-hidden">
+      {/* Hidden File Picker */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        accept="image/*,application/pdf"
+        className="hidden"
+        onChange={(e) => {
+          const files = Array.from(e.target.files || []);
+          if (files.length > 0) handleFilesAdded(files);
+          e.target.value = '';
+        }}
+      />
+
+      {/* Hidden Print Iframe */}
+      <iframe
+        ref={printIframeRef}
+        title="DocPrint 300 DPI Print Frame"
+        className="fixed -left-[9999px] top-0 w-1 h-1 opacity-0 pointer-events-none"
+      />
+
+      {/* Top Header Bar */}
+      <TopHeaderBar
+        jobId={job?.jobId ?? ''}
+        ttlSecondsRemaining={ttlRemaining}
+        baseMode={baseMode}
+        splitCompare={splitCompare}
+        autoDetectMode={autoDetectMode}
+        sheetsPrintedToday={shopStats.sheetsPrintedToday}
+        scanning={scanning}
+        onOpenFiles={() => fileInputRef.current?.click()}
+        onPasteClipboard={handlePasteButton}
+        onOpenQrModal={() => setQrModalOpen(true)}
+        onScanWia={handleScanWia}
+        onToggleAutoDetect={() => setAutoDetectMode((v) => !v)}
+        onOpenShopDashboard={() => {
+          refreshShopData();
+          setShopModalOpen(true);
+        }}
+        onChangeMode={handleChangeMode}
+        onToggleSplitCompare={() => setSplitCompare((v) => !v)}
+        onEndAndWipe={handleEndAndWipe}
+        wiping={wiping}
+      />
+
+      {/* Main 3-Column Workspace */}
+      <div className="flex-1 min-h-0 flex overflow-hidden">
+        <LeftInputTray
+          items={job?.items ?? []}
+          activeItemId={activeItem?.itemId ?? null}
+          baseMode={baseMode}
+          preset={preset}
+          paper={sheet.paper}
+          passportSize={sheet.passportSize}
+          onSelectItem={(id) => setActiveItemId(id)}
+          onAssignSlot={handleAssignSlot}
+          onSplitItem={handleSplitItem}
+          onRemoveItem={handleRemoveItem}
+          onDropFiles={handleFilesAdded}
+          onOpenFiles={() => fileInputRef.current?.click()}
+          onOpenQrModal={() => setQrModalOpen(true)}
+        />
+
+        <CenterLiveCanvas
+          item={activeItem}
+          baseMode={baseMode}
+          preset={preset}
+          sheet={sheet}
+          viewMode={viewMode}
+          splitCompare={splitCompare}
+          holdBefore={holdBefore}
+          showHandles={showHandles}
+          sheetPreviewUrl={sheetPreviewUrl}
+          sheetPreviewLoading={sheetPreviewLoading}
+          sheetPreviewError={sheetPreviewError}
+          aiStatusText={aiStatusText}
+          onChangeViewMode={setViewMode}
+          onToggleHandles={() => setShowHandles((v) => !v)}
+          onRefreshSheetPreview={fetchSheetPreview}
+          onRunAutoProcess={handleRunAutoProcess}
+          onApplyGeometry={handleApplyGeometry}
+          onSplitItem={handleSplitItem}
+          onUpdateRecipe={handleUpdateRecipe}
+        />
+
+        <RightInspector
+          preset={preset}
+          recipe={activeRecipe}
+          sheet={sheet}
+          hasItem={Boolean(activeItem)}
+          itemCount={job?.items.length ?? 0}
+          isLowDpi={activeIsLowDpi}
+          onSelectPreset={handleSelectPreset}
+          onChangePassportSize={handleChangePassportSize}
+          onUpdateRecipe={handleUpdateRecipe}
+          onResetAdjustments={handleResetAdjustments}
+          onApplyManualProcess={handleApplyManualProcess}
+          onUpdateSheet={(patch) => setSheet((prev) => ({ ...prev, ...patch }))}
+          onSwapFrontBack={handleSwapFrontBack}
+        />
+      </div>
+
+      {/* Bottom 1-Click Print Bar */}
+      <BottomPrintBar
+        sheet={sheet}
+        preset={preset}
+        hasItems={(job?.items.length ?? 0) > 0}
+        itemCount={job?.items.length ?? 0}
+        profiles={printerProfiles}
+        activeProfileId={activeProfileId}
+        printing={printing}
+        exporting={exporting}
+        onSelectProfile={handleSelectProfile}
+        onExportJpg={() => handleExport('jpeg')}
+        onExportPdf={() => handleExport('pdf')}
+        onExportBatchPdf={() => handleExport('batch-pdf')}
+        onPrintNow={handlePrintNow}
+      />
+
+      {/* QR Upload Modal */}
+      {qrModalOpen && job && (
+        <QrUploadModal job={job} onClose={() => setQrModalOpen(false)} />
+      )}
+
+      {/* Shop Counter Dashboard & Printer Profiles Modal */}
+      {shopModalOpen && (
+        <ShopDashboardModal
+          stats={shopStats}
+          profiles={printerProfiles}
+          activeProfileId={activeProfileId}
+          onSelectProfile={handleSelectProfile}
+          onSaveProfile={handleSaveProfile}
+          onDeleteProfile={handleDeleteProfile}
+          onRefreshStats={refreshShopData}
+          onClose={() => setShopModalOpen(false)}
+        />
+      )}
+
+      {/* Subtle Light-Only Toast */}
+      {toast && (
+        <div className="fixed bottom-16 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-lg bg-[#FFFFFF] border border-[#CBD5E1] shadow-lg text-xs font-semibold text-[#0F172A]">
+          {toast}
+        </div>
+      )}
+    </div>
+  );
+};
+
+export default App;

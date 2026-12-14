@@ -1,0 +1,547 @@
+import React from 'react';
+import { AlertCircle, ArrowUpDown, Check, RotateCcw, Sparkles } from 'lucide-react';
+import {
+  AiBgReplace,
+  DocOutputMode,
+  PageLayoutMode,
+  PaperSize,
+  PassportSize,
+  PipelineRecipe,
+  PresetId,
+  SheetConfig,
+  WatermarkMode,
+} from '../types';
+import { PRESET_CATALOG } from '../presets';
+
+interface RightInspectorProps {
+  preset: PresetId;
+  recipe: PipelineRecipe;
+  sheet: SheetConfig;
+  hasItem: boolean;
+  itemCount: number;
+  isLowDpi: boolean;
+  onSelectPreset: (presetId: PresetId) => void;
+  onChangePassportSize: (size: PassportSize) => void;
+  onUpdateRecipe: (patch: Partial<PipelineRecipe>, triggerProcess?: boolean) => void;
+  onResetAdjustments: () => void;
+  onApplyManualProcess: () => void;
+  onUpdateSheet: (patch: Partial<SheetConfig>) => void;
+  onSwapFrontBack: () => void;
+}
+
+const SLIDERS: Array<{
+  key: keyof Pick<
+    PipelineRecipe,
+    'brightness' | 'contrast' | 'exposure' | 'saturation' | 'warmth' | 'deshadow' | 'sharpen'
+  >;
+  label: string;
+  min: number;
+  max: number;
+}> = [
+  { key: 'brightness', label: 'Brightness', min: -100, max: 100 },
+  { key: 'contrast', label: 'Contrast', min: -100, max: 100 },
+  { key: 'exposure', label: 'Exposure', min: -100, max: 100 },
+  { key: 'saturation', label: 'Saturation', min: -100, max: 100 },
+  { key: 'warmth', label: 'Warmth', min: -100, max: 100 },
+  { key: 'deshadow', label: 'De-Shadow', min: 0, max: 100 },
+  { key: 'sharpen', label: 'Sharpen', min: 0, max: 100 },
+];
+
+export const RightInspector: React.FC<RightInspectorProps> = ({
+  preset,
+  recipe,
+  sheet,
+  hasItem,
+  itemCount,
+  isLowDpi,
+  onSelectPreset,
+  onChangePassportSize,
+  onUpdateRecipe,
+  onResetAdjustments,
+  onApplyManualProcess,
+  onUpdateSheet,
+  onSwapFrontBack,
+}) => {
+  return (
+    <aside className="w-72 xl:w-80 shrink-0 bg-[#F8FAFC] border-l border-[#E2E8F0] h-full overflow-y-auto flex flex-col divide-y divide-[#E2E8F0]">
+      {/* Section 1: 1-Click Presets */}
+      <section className="p-3 bg-[#FFFFFF]">
+        <div className="flex items-center justify-between mb-2">
+          <h2 className="text-xs font-bold uppercase tracking-wider text-[#0F172A]">
+            1-Click Presets
+          </h2>
+          <span className="text-[10px] font-mono text-[#64748B]">Keys 1–7</span>
+        </div>
+
+        <div className="grid grid-cols-2 gap-1.5">
+          {PRESET_CATALOG.map((p) => {
+            const active = preset === p.id;
+            return (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => onSelectPreset(p.id)}
+                title={p.description}
+                className={`text-left px-2.5 py-2 rounded-md border transition-all flex items-center justify-between gap-1 ${
+                  active
+                    ? 'bg-[#2563EB] text-white border-[#2563EB] shadow-sm'
+                    : 'bg-[#F8FAFC] hover:bg-[#F1F5F9] text-[#0F172A] border-[#E2E8F0]'
+                } ${p.id === 'custom' ? 'col-span-2' : ''}`}
+              >
+                <span className="text-xs font-semibold truncate">{p.shortLabel}</span>
+                {p.shortcut && (
+                  <kbd
+                    className={`px-1 py-0.5 rounded text-[10px] font-mono shrink-0 ${
+                      active
+                        ? 'bg-[#1D4ED8] text-white'
+                        : 'bg-[#FFFFFF] text-[#475569] border border-[#E2E8F0]'
+                    }`}
+                  >
+                    {p.shortcut}
+                  </kbd>
+                )}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Passport Size Toggle (35x45mm vs US 2x2in) */}
+        {(preset === 'passport-8up-4x6' || preset === 'passport-bg-4x6') && (
+          <div className="mt-2.5 p-2 rounded-md bg-[#F8FAFC] border border-[#E2E8F0]">
+            <div className="flex items-center justify-between mb-1.5">
+              <span className="text-[11px] font-semibold text-[#0F172A]">
+                Passport Size Standard
+              </span>
+              <span className="text-[10px] text-[#475569]">
+                {sheet.passportSize === '2x2in' ? 'Auto 5×7" 6-up' : '4×6" 8-up'}
+              </span>
+            </div>
+            <div className="grid grid-cols-2 gap-1">
+              {(['35x45mm', '2x2in'] as PassportSize[]).map((sz) => {
+                const active = sheet.passportSize === sz;
+                return (
+                  <button
+                    key={sz}
+                    type="button"
+                    onClick={() => onChangePassportSize(sz)}
+                    className={`py-1 px-2 rounded text-[11px] font-semibold border transition-colors ${
+                      active
+                        ? 'bg-[#EFF6FF] border-[#2563EB] text-[#1D4ED8]'
+                        : 'bg-[#FFFFFF] border-[#E2E8F0] text-[#475569] hover:bg-[#F1F5F9]'
+                    }`}
+                  >
+                    {sz === '35x45mm' ? '35×45 mm (8-up)' : 'US 2×2 in (6-up)'}
+                  </button>
+                );
+              })}
+            </div>
+            {sheet.passportSize === '2x2in' && (
+              <div className="mt-1.5 flex items-center gap-1 text-[10px] text-[#475569]">
+                <span>Need 8-up? Switch Paper to</span>
+                <button
+                  type="button"
+                  onClick={() => onUpdateSheet({ paper: 'A4', copies: 8 })}
+                  className="text-[#2563EB] font-semibold hover:underline"
+                >
+                  A4
+                </button>
+                <span>or</span>
+                <button
+                  type="button"
+                  onClick={() => onUpdateSheet({ paper: 'Letter', copies: 8 })}
+                  className="text-[#2563EB] font-semibold hover:underline"
+                >
+                  Letter
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* Section 2: Quick Adjust & Cloud AI */}
+      <section className="p-3 space-y-3">
+        <div className="flex items-center justify-between">
+          <h2 className="text-xs font-bold uppercase tracking-wider text-[#0F172A]">
+            Quick Adjust & Cloud AI
+          </h2>
+          <button
+            type="button"
+            onClick={onResetAdjustments}
+            className="inline-flex items-center gap-1 text-[11px] font-medium text-[#475569] hover:text-[#0F172A]"
+          >
+            <RotateCcw className="w-3 h-3" />
+            <span>Reset</span>
+          </button>
+        </div>
+
+        {/* Sliders */}
+        <div className="space-y-2 bg-[#FFFFFF] border border-[#E2E8F0] rounded-lg p-2.5">
+          {SLIDERS.map(({ key, label, min, max }) => {
+            const val = recipe[key];
+            return (
+              <div key={key} className="space-y-1">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="font-medium text-[#0F172A]">{label}</span>
+                  <span className="font-mono text-[#475569] w-9 text-right">
+                    {val > 0 && min < 0 ? `+${val}` : val}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={min}
+                  max={max}
+                  step={1}
+                  value={val}
+                  onChange={(e) => onUpdateRecipe({ [key]: Number(e.target.value) }, false)}
+                  onPointerUp={() => hasItem && onApplyManualProcess()}
+                  onKeyUp={(e) => {
+                    if (
+                      hasItem &&
+                      ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(
+                        e.key
+                      )
+                    ) {
+                      onApplyManualProcess();
+                    }
+                  }}
+                  className="studio-slider w-full"
+                />
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Output Mode */}
+        <div>
+          <label className="block text-[11px] font-semibold text-[#0F172A] mb-1">
+            Output Color Mode
+          </label>
+          <div className="grid grid-cols-3 gap-1 bg-[#FFFFFF] p-1 rounded-md border border-[#E2E8F0]">
+            {(
+              [
+                { id: 'color-preserve', label: 'Color' },
+                { id: 'grayscale', label: 'Grayscale' },
+                { id: 'bw-binarized', label: 'B&W' },
+              ] as Array<{ id: DocOutputMode; label: string }>
+            ).map((opt) => {
+              const active = recipe.docMode === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => onUpdateRecipe({ docMode: opt.id }, true)}
+                  className={`py-1 px-1.5 rounded text-[11px] font-semibold transition-colors ${
+                    active
+                      ? 'bg-[#2563EB] text-white'
+                      : 'text-[#475569] hover:bg-[#F1F5F9]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Cloud AI Toggles */}
+        <div className="bg-[#FFFFFF] border border-[#E2E8F0] rounded-lg p-2.5 space-y-2">
+          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#0F172A]">
+            <Sparkles className="w-3.5 h-3.5 text-[#2563EB]" />
+            <span>Cloud AI Controls</span>
+          </div>
+
+          <div className="grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              onClick={() => onUpdateRecipe({ aiEnhance: !recipe.aiEnhance }, true)}
+              className={`px-2 py-1.5 rounded border text-[11px] font-semibold flex items-center justify-between ${
+                recipe.aiEnhance
+                  ? 'bg-[#EFF6FF] border-[#2563EB] text-[#1D4ED8]'
+                  : 'bg-[#F8FAFC] border-[#E2E8F0] text-[#475569]'
+              }`}
+            >
+              <span>AI Enhance</span>
+              {recipe.aiEnhance && <Check className="w-3 h-3" />}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onUpdateRecipe({ aiUpscale: !recipe.aiUpscale }, true)}
+              className={`px-2 py-1.5 rounded border text-[11px] font-semibold flex items-center justify-between ${
+                recipe.aiUpscale
+                  ? 'bg-[#EFF6FF] border-[#2563EB] text-[#1D4ED8]'
+                  : isLowDpi
+                    ? 'bg-[#FFFBEB] border-[#F59E0B] text-[#B45309]'
+                    : 'bg-[#F8FAFC] border-[#E2E8F0] text-[#475569]'
+              }`}
+            >
+              <span>AI Upscale</span>
+              {recipe.aiUpscale && <Check className="w-3 h-3" />}
+            </button>
+          </div>
+
+          <div>
+            <label className="block text-[11px] font-medium text-[#475569] mb-1">
+              AI Background Replace
+            </label>
+            <div className="grid grid-cols-4 gap-1">
+              {(
+                [
+                  { id: 'none', label: 'None' },
+                  { id: 'white', label: 'White' },
+                  { id: 'light-gray', label: 'Gray' },
+                  { id: 'passport-blue', label: 'Blue' },
+                ] as Array<{ id: AiBgReplace; label: string }>
+              ).map((bg) => {
+                const active = (recipe.aiBgReplace ?? 'none') === bg.id;
+                return (
+                  <button
+                    key={bg.id}
+                    type="button"
+                    onClick={() => onUpdateRecipe({ aiBgReplace: bg.id }, true)}
+                    className={`py-1 rounded text-[10px] font-semibold border transition-colors ${
+                      active
+                        ? 'bg-[#2563EB] text-white border-[#2563EB]'
+                        : 'bg-[#F8FAFC] text-[#475569] border-[#E2E8F0] hover:bg-[#F1F5F9]'
+                    }`}
+                  >
+                    {bg.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-[11px] font-medium text-[#475569] mb-1">
+              Watermark Stamp
+            </label>
+            <div className="grid grid-cols-4 gap-1">
+              {(
+                [
+                  { id: 'none', label: 'None' },
+                  { id: 'copy-only', label: 'Copy' },
+                  { id: 'self-attested', label: 'Attest' },
+                  { id: 'draft', label: 'Draft' },
+                ] as Array<{ id: WatermarkMode; label: string }>
+              ).map((wm) => {
+                const active = (recipe.watermark ?? 'none') === wm.id;
+                return (
+                  <button
+                    key={wm.id}
+                    type="button"
+                    onClick={() => onUpdateRecipe({ watermark: wm.id }, true)}
+                    className={`py-1 rounded text-[10px] font-semibold border transition-colors ${
+                      active
+                        ? 'bg-[#2563EB] text-white border-[#2563EB]'
+                        : 'bg-[#F8FAFC] text-[#475569] border-[#E2E8F0] hover:bg-[#F1F5F9]'
+                    }`}
+                  >
+                    {wm.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {(preset === 'passport-8up-4x6' || preset === 'passport-bg-4x6') &&
+            (recipe.aiUpscale || (recipe.aiBgReplace && recipe.aiBgReplace !== 'none')) && (
+              <div className="flex items-start gap-1.5 p-1.5 rounded bg-[#FFFBEB] border border-[#FDE68A] text-[10px] text-[#92400E]">
+                <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                <span>
+                  Biometric notice: verify hair edges & unaltered facial features for official passport submissions.
+                </span>
+              </div>
+            )}
+
+          <button
+            type="button"
+            disabled={!hasItem}
+            onClick={onApplyManualProcess}
+            className="w-full py-1.5 rounded-md bg-[#EFF6FF] hover:bg-[#DBEAFE] text-[#1D4ED8] border border-[#BFDBFE] text-xs font-semibold disabled:opacity-45"
+          >
+            Apply to Cloud AI
+          </button>
+        </div>
+      </section>
+
+      {/* Section 3: Sheet Layout Controls */}
+      <section className="p-3 space-y-2.5 bg-[#FFFFFF]">
+        <h2 className="text-xs font-bold uppercase tracking-wider text-[#0F172A]">
+          Sheet Layout (300 DPI)
+        </h2>
+
+        {/* Page Alignment (Auto / Single / Side-by-Side / Up & Down) */}
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between">
+            <label className="text-[11px] font-medium text-[#475569]">
+              Page Alignment
+            </label>
+            {itemCount >= 2 && (
+              <button
+                type="button"
+                onClick={onSwapFrontBack}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#F8FAFC] hover:bg-[#EFF6FF] border border-[#E2E8F0] hover:border-[#BFDBFE] text-[10px] font-semibold text-[#1D4ED8] transition-colors"
+                title="Swap Front and Back slots"
+              >
+                <ArrowUpDown className="w-3 h-3" />
+                <span>Swap Front ↔ Back</span>
+              </button>
+            )}
+          </div>
+          <div className="grid grid-cols-4 gap-1 bg-[#F8FAFC] p-0.5 rounded-md border border-[#E2E8F0]">
+            {(
+              [
+                { id: 'auto', label: 'Auto' },
+                { id: 'single-side', label: 'Single' },
+                { id: 'side-by-side', label: 'Side-by-Side' },
+                { id: 'up-down', label: 'Up & Down' },
+              ] as Array<{ id: PageLayoutMode; label: string }>
+            ).map((opt) => {
+              const active =
+                sheet.pageLayout === opt.id ||
+                (opt.id === 'up-down' && sheet.pageLayout === 'both-sides');
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => onUpdateSheet({ pageLayout: opt.id })}
+                  className={`py-1 px-1 rounded text-[10px] font-semibold transition-colors whitespace-nowrap ${
+                    active
+                      ? 'bg-[#FFFFFF] text-[#2563EB] shadow-sm border border-[#E2E8F0]'
+                      : 'text-[#475569] hover:text-[#0F172A]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2">
+          <div>
+            <label className="block text-[11px] font-medium text-[#475569] mb-1">
+              Paper Size
+            </label>
+            <select
+              value={sheet.paper}
+              onChange={(e) => onUpdateSheet({ paper: e.target.value as PaperSize })}
+              className="w-full rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-2 py-1.5 text-xs font-semibold text-[#0F172A] focus:outline-none focus:border-[#2563EB]"
+            >
+              <option value="A4">A4 (210×297mm)</option>
+              <option value="4x6">4×6 in</option>
+              <option value="5x7">5×7 in</option>
+              <option value="Letter">Letter (8.5×11")</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-[11px] font-medium text-[#475569] mb-1">
+              Copies (N-up)
+            </label>
+            <select
+              value={sheet.copies}
+              onChange={(e) =>
+                onUpdateSheet({ copies: Number(e.target.value) as SheetConfig['copies'] })
+              }
+              className="w-full rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-2 py-1.5 text-xs font-semibold text-[#0F172A] focus:outline-none focus:border-[#2563EB]"
+            >
+              {[1, 2, 4, 6, 8, 9].map((n) => (
+                <option key={n} value={n}>
+                  {n}-up
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2">
+          <div>
+            <div className="flex items-center justify-between text-[11px] mb-1">
+              <span className="text-[#475569] font-medium">Margin</span>
+              <span className="font-mono text-[#0F172A]">{sheet.marginMm} mm</span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={15}
+              step={1}
+              value={sheet.marginMm}
+              onChange={(e) => onUpdateSheet({ marginMm: Number(e.target.value) })}
+              className="studio-slider w-full"
+            />
+          </div>
+
+          <div>
+            <div className="flex items-center justify-between text-[11px] mb-1">
+              <span className="text-[#475569] font-medium">Bleed</span>
+              <span className="font-mono text-[#0F172A]">{sheet.bleedMm} mm</span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={3}
+              step={0.5}
+              value={sheet.bleedMm}
+              onChange={(e) => onUpdateSheet({ bleedMm: Number(e.target.value) })}
+              className="studio-slider w-full"
+            />
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          <label className="inline-flex items-center gap-1.5 text-xs text-[#0F172A] cursor-pointer">
+            <input
+              type="checkbox"
+              checked={sheet.cutMarks}
+              onChange={(e) => onUpdateSheet({ cutMarks: e.target.checked })}
+              className="rounded border-[#CBD5E1] text-[#2563EB] focus:ring-[#2563EB]"
+            />
+            <span>Cut Marks</span>
+          </label>
+
+          <label className="inline-flex items-center gap-1.5 text-xs text-[#0F172A] cursor-pointer">
+            <input
+              type="checkbox"
+              checked={sheet.borderless}
+              onChange={(e) => onUpdateSheet({ borderless: e.target.checked })}
+              className="rounded border-[#CBD5E1] text-[#2563EB] focus:ring-[#2563EB]"
+            />
+            <span>Borderless</span>
+          </label>
+
+          {itemCount >= 2 && (
+            <label className="inline-flex items-center gap-1.5 text-xs text-[#0F172A] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={Boolean(sheet.pack2UpPerSheet)}
+                onChange={(e) => onUpdateSheet({ pack2UpPerSheet: e.target.checked })}
+                className="rounded border-[#CBD5E1] text-[#2563EB] focus:ring-[#2563EB]"
+              />
+              <span>2 Pages / Sheet</span>
+            </label>
+          )}
+
+          <div className="ml-auto inline-flex rounded border border-[#E2E8F0] bg-[#F8FAFC] p-0.5">
+            {(['fit', 'fill'] as const).map((fm) => (
+              <button
+                key={fm}
+                type="button"
+                onClick={() => onUpdateSheet({ fitMode: fm })}
+                className={`px-2 py-0.5 text-[11px] font-semibold rounded capitalize ${
+                  sheet.fitMode === fm
+                    ? 'bg-[#FFFFFF] text-[#2563EB] shadow-sm'
+                    : 'text-[#475569]'
+                }`}
+              >
+                {fm}
+              </button>
+            ))}
+          </div>
+        </div>
+      </section>
+    </aside>
+  );
+};

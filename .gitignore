@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.env
+.env.*
+!.env.example
+server/tmp-jobs/
+server/shop-config.json
+*.log

@@ -1,0 +1,240 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { PDFDocument } from 'pdf-lib';
+import sharp from 'sharp';
+import request from 'supertest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { createApp } from '../src/app.js';
+import { JobManager } from '../src/jobManager.js';
+import { ShopStore } from '../src/shopStore.js';
+
+describe('DocPrint Studio REST API Integration', () => {
+  let tmpRoot: string;
+  let manager: JobManager;
+  let shopStore: ShopStore;
+  let app: ReturnType<typeof createApp>['app'];
+
+  beforeEach(async () => {
+    tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'docprint-api-'));
+    manager = new JobManager({ tmpJobsDir: tmpRoot });
+    shopStore = new ShopStore(path.join(tmpRoot, 'shop-config.json'));
+    await manager.init(0);
+    app = createApp({ jobManager: manager, shopStore }).app;
+  });
+
+  afterEach(async () => {
+    await manager.shutdown();
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  });
+
+  it('runs full lifecycle: health -> create -> upload (token + multipart + dataUrl) -> process -> render-sheet -> wipe', async () => {
+    const health = await request(app).get('/api/health').expect(200);
+    expect(health.body.ok).toBe(true);
+    expect(Array.isArray(health.body.configuredProviders)).toBe(true);
+    expect(health.body.configuredProviders).toContain('cloud-cv-worker');
+
+    // 1. Create job
+    const createRes = await request(app).post('/api/jobs').expect(201);
+    const { jobId, qrUploadUrl, qrDataUrl } = createRes.body;
+    expect(jobId).toBeTruthy();
+    expect(qrDataUrl).toMatch(/^data:image\/png;base64,/);
+    const token = new URL(qrUploadUrl, 'http://localhost').searchParams.get('token')!;
+    expect(token).toBeTruthy();
+
+    // 2. Reject wrong QR token
+    const samplePng = await sharp({
+      create: { width: 900, height: 600, channels: 3, background: { r: 235, g: 240, b: 245 } },
+    })
+      .png()
+      .toBuffer();
+
+    await request(app)
+      .post(`/api/jobs/${jobId}/upload?token=wrongtoken`)
+      .attach('files', samplePng, 'front.png')
+      .expect(403);
+
+    // 3. Valid multipart upload (front slot)
+    const uploadFront = await request(app)
+      .post(`/api/jobs/${jobId}/upload?token=${token}&slot=front`)
+      .attach('files', samplePng, 'front.png')
+      .expect(201);
+    expect(uploadFront.body.uploaded).toHaveLength(1);
+    const frontItemId = uploadFront.body.uploaded[0].itemId;
+
+    // 4. JSON dataUrl upload (back slot)
+    const dataUrl = `data:image/png;base64,${samplePng.toString('base64')}`;
+    const uploadBack = await request(app)
+      .post(`/api/jobs/${jobId}/upload`)
+      .send({ dataUrl, filename: 'back.png', slot: 'back' })
+      .expect(201);
+    expect(uploadBack.body.items).toHaveLength(2);
+
+    // 5. Proxy serves with Cache-Control: no-store
+    const proxyRes = await request(app)
+      .get(`/api/jobs/${jobId}/items/${frontItemId}/proxy`)
+      .expect(200);
+    expect(proxyRes.headers['cache-control']).toBe('no-store');
+
+    // 6. Process both items for ID Front+Back A4
+    const procRes = await request(app)
+      .post(`/api/jobs/${jobId}/process`)
+      .send({
+        preset: 'id-fb-a4',
+        recipe: { mode: 'id', deshadow: 40, docMode: 'color-preserve', aiEnhance: true },
+      })
+      .expect(200);
+    expect(procRes.body.processed).toHaveLength(2);
+    expect(procRes.body.processed[0].effectiveDpi).toBeGreaterThan(200);
+
+    const processedImgRes = await request(app)
+      .get(`/api/jobs/${jobId}/items/${frontItemId}/processed`)
+      .expect(200);
+    expect(processedImgRes.headers['cache-control']).toBe('no-store');
+
+    // 7. Render sheet PDF + JPEG + preview-png
+    const pdfRes = await request(app)
+      .post(`/api/jobs/${jobId}/render-sheet`)
+      .send({ preset: 'id-fb-a4', format: 'pdf' })
+      .expect(200);
+    expect(pdfRes.headers['content-type']).toContain('application/pdf');
+    const pdfDoc = await PDFDocument.load(pdfRes.body);
+    expect(pdfDoc.getPage(0).getSize().width).toBeCloseTo(595.28, 1);
+
+    const jpgRes = await request(app)
+      .post(`/api/jobs/${jobId}/render-sheet`)
+      .send({ preset: 'id-fb-4x6', format: 'jpeg' })
+      .expect(200);
+    expect(jpgRes.headers['content-type']).toContain('image/jpeg');
+    const jpgMeta = await sharp(jpgRes.body).metadata();
+    expect(jpgMeta.density).toBe(300);
+
+    const pngRes = await request(app)
+      .post(`/api/jobs/${jobId}/render-sheet`)
+      .send({ preset: 'passport-8up-4x6', format: 'preview-png', passportSize: '35x45mm' })
+      .expect(200);
+    expect(pngRes.headers['content-type']).toContain('image/png');
+
+    // 8. Calibration sheet PDF
+    const calRes = await request(app).get('/api/calibration-sheet.pdf?paper=A4').expect(200);
+    expect(calRes.headers['content-type']).toContain('application/pdf');
+
+    // 9. End & Wipe
+    await request(app).delete(`/api/jobs/${jobId}`).expect(200);
+    await request(app).get(`/api/jobs/${jobId}`).expect(404);
+    await expect(fs.access(path.join(tmpRoot, jobId))).rejects.toThrow();
+  });
+
+  it('returns HTTP 400 (never 500) for empty jobs, corrupt uploads, malformed dataUrl, and out-of-bounds crop', async () => {
+    const createRes = await request(app).post('/api/jobs').expect(201);
+    const { jobId } = createRes.body;
+
+    // Empty job render-sheet & process -> 400
+    await request(app)
+      .post(`/api/jobs/${jobId}/render-sheet`)
+      .send({ preset: 'doc-clean-a4', format: 'pdf' })
+      .expect(400);
+
+    await request(app)
+      .post(`/api/jobs/${jobId}/process`)
+      .send({ preset: 'doc-clean-a4' })
+      .expect(400);
+
+    // Corrupt image buffer upload -> 400
+    await request(app)
+      .post(`/api/jobs/${jobId}/upload`)
+      .attach('files', Buffer.from('not-a-valid-image'), 'corrupt.png')
+      .expect(400);
+
+    // Malformed dataUrl -> 400
+    await request(app)
+      .post(`/api/jobs/${jobId}/upload`)
+      .send({ dataUrl: 'invalid-data-url', filename: 'bad.png' })
+      .expect(400);
+
+    // Out-of-bounds crop (x + w > 1) -> 400
+    const validPng = await sharp({
+      create: { width: 200, height: 200, channels: 3, background: { r: 240, g: 240, b: 240 } },
+    })
+      .png()
+      .toBuffer();
+    await request(app)
+      .post(`/api/jobs/${jobId}/upload`)
+      .attach('files', validPng, 'ok.png')
+      .expect(201);
+
+    await request(app)
+      .post(`/api/jobs/${jobId}/process`)
+      .send({
+        preset: 'photo-4x6',
+        recipe: { mode: 'photo', crop: { x: 0.8, y: 0.8, w: 0.5, h: 0.5 } },
+      })
+      .expect(400);
+  });
+
+  it('supports shop profiles, daily stats increment, 2-in-1 split, batch-pdf, and graceful scanner fallback', async () => {
+    // 1. Default profiles & CRUD
+    const profList = await request(app).get('/api/shop/profiles').expect(200);
+    expect(profList.body.profiles).toHaveLength(3);
+
+    const createdProf = await request(app)
+      .post('/api/shop/profiles')
+      .send({ name: 'Counter Laser', paper: 'A4', offsetXmm: 1.5, offsetYmm: -1.0 })
+      .expect(201);
+    const profId = createdProf.body.profile.id;
+    expect(createdProf.body.profiles).toHaveLength(4);
+
+    // 2. Job + upload + split
+    const jobRes = await request(app).post('/api/jobs').expect(201);
+    const { jobId } = jobRes.body;
+
+    const twoUpImg = await sharp({
+      create: { width: 400, height: 200, channels: 3, background: { r: 245, g: 245, b: 245 } },
+    })
+      .png()
+      .toBuffer();
+
+    const up = await request(app)
+      .post(`/api/jobs/${jobId}/upload`)
+      .attach('files', twoUpImg, 'cards.png')
+      .expect(201);
+    const origId = up.body.uploaded[0].itemId;
+
+    const splitRes = await request(app)
+      .post(`/api/jobs/${jobId}/items/${origId}/split`)
+      .send({ direction: 'vertical' })
+      .expect(201);
+    expect(splitRes.body.items).toHaveLength(2);
+    expect(splitRes.body.items[0].slot).toBe('front');
+    expect(splitRes.body.items[1].slot).toBe('back');
+
+    // 3. Batch PDF w/ profile & verify daily stats increment
+    const batchRes = await request(app)
+      .post(`/api/jobs/${jobId}/render-sheet`)
+      .send({
+        preset: 'doc-clean-a4',
+        format: 'batch-pdf',
+        pack2UpPerSheet: false,
+        printerProfileId: profId,
+      })
+      .expect(200);
+    expect(batchRes.headers['x-sheet-pages']).toBe('2');
+
+    const stats = await request(app).get('/api/shop/stats').expect(200);
+    expect(stats.body.sheetsPrintedToday).toBe(2);
+    expect(stats.body.jobsCompletedToday).toBe(1);
+
+    // 4. Delete custom profile
+    const delProf = await request(app).delete(`/api/shop/profiles/${profId}`).expect(200);
+    expect(delProf.body.profiles).toHaveLength(3);
+
+    // 5. Scanners probe & scan graceful fallback
+    const scanners = await request(app).get('/api/shop/scanners').expect(200);
+    expect(typeof scanners.body.available).toBe('boolean');
+    if (!scanners.body.available) {
+      const scanFail = await request(app).post('/api/shop/scan').send({ jobId }).expect(400);
+      expect(scanFail.body.available).toBe(false);
+      expect(String(scanFail.body.reason)).not.toContain('powershell.exe');
+    }
+  });
+});

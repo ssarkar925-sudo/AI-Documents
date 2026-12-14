@@ -1,0 +1,168 @@
+export type BaseMode = 'doc' | 'photo' | 'id';
+
+export type PresetId =
+  | 'doc-clean-a4'
+  | 'doc-color-a4'
+  | 'id-fb-a4'
+  | 'id-fb-4x6'
+  | 'passport-8up-4x6'
+  | 'passport-bg-4x6'
+  | 'aadhaar-pan-a4'
+  | 'photo-4x6'
+  | 'custom';
+
+export type PaperSize = 'A4' | '4x6' | '5x7' | 'Letter';
+
+export type PassportSize = '35x45mm' | '2x2in';
+
+export type DocOutputMode = 'color-preserve' | 'grayscale' | 'bw-binarized';
+
+export type AiBgReplace = 'none' | 'white' | 'light-gray' | 'passport-blue';
+
+export type PageLayoutMode =
+  | 'auto'
+  | 'single-side'
+  | 'both-sides'
+  | 'side-by-side'
+  | 'up-down';
+
+export type WatermarkMode = 'none' | 'copy-only' | 'self-attested' | 'draft';
+
+export type SlotType = 'front' | 'back';
+
+export type DpiStatus = 'ok' | 'warn' | 'low';
+
+export type CloudItemState = 'uploading' | 'processing' | 'ready' | 'error';
+
+export interface Point {
+  x: number;
+  y: number;
+}
+
+export interface CropRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface PipelineRecipe {
+  mode: BaseMode;
+  quad?: [Point, Point, Point, Point];
+  crop?: CropRect;
+  rotate90: 0 | 90 | 180 | 270;
+  straightenDeg: number;
+  flipH?: boolean;
+  brightness: number;
+  contrast: number;
+  exposure: number;
+  saturation: number;
+  warmth: number;
+  sharpen: number;
+  deshadow: number;
+  docMode: DocOutputMode;
+  aiEnhance?: boolean;
+  aiUpscale?: boolean;
+  aiBgReplace?: AiBgReplace;
+  autoQuad?: boolean;
+  autoOrient?: boolean;
+  watermark?: WatermarkMode;
+  redactions?: CropRect[];
+}
+
+export interface SheetConfig {
+  paper: PaperSize;
+  copies: 1 | 2 | 4 | 6 | 8 | 9;
+  passportSize: PassportSize;
+  pageLayout: PageLayoutMode;
+  pack2UpPerSheet?: boolean;
+  marginMm: number;
+  bleedMm: number;
+  cutMarks: boolean;
+  borderless: boolean;
+  fitMode: 'fit' | 'fill';
+}
+
+export interface JobItem {
+  itemId: string;
+  filename: string;
+  mimeType?: string;
+  width: number;
+  height: number;
+  slot?: SlotType;
+  proxyUrl: string;
+  processedProxyUrl?: string;
+  detectedQuad?: [Point, Point, Point, Point];
+  detectedType?: BaseMode;
+  detectedRotate90?: 0 | 90 | 180 | 270;
+  effectiveDpi?: number;
+  dpiStatus?: DpiStatus;
+  aiNotes?: string[];
+  cloudState: CloudItemState;
+  recipe: PipelineRecipe;
+}
+
+export interface JobInfo {
+  jobId: string;
+  createdAt: string;
+  expiresAt: string;
+  ttlSeconds: number;
+  ttlSecondsRemaining?: number;
+  qrUploadUrl: string;
+  qrDataUrl: string;
+  items: JobItem[];
+}
+
+export interface ProcessItemResult {
+  itemId: string;
+  processedProxyUrl: string;
+  detectedQuad?: [Point, Point, Point, Point];
+  detectedType?: BaseMode;
+  detectedRotate90?: 0 | 90 | 180 | 270;
+  effectiveDpi: number;
+  dpiStatus: DpiStatus;
+  aiNotes?: string[] | string;
+}
+
+export interface ProcessResponse {
+  jobId: string;
+  processed: ProcessItemResult[];
+  aiProvider?: string;
+  durationMs?: number;
+}
+
+export interface RenderSheetPayload {
+  preset: PresetId;
+  paper: PaperSize;
+  passportSize?: PassportSize;
+  pageLayout?: PageLayoutMode;
+  pack2UpPerSheet?: boolean;
+  copies: number;
+  marginMm: number;
+  bleedMm: number;
+  cutMarks: boolean;
+  borderless: boolean;
+  fitMode: 'fit' | 'fill';
+  format: 'pdf' | 'jpeg' | 'preview-png' | 'batch-pdf';
+  itemIds?: string[];
+  offsetXmm?: number;
+  offsetYmm?: number;
+  printerProfileId?: string;
+}
+
+export interface PrinterProfile {
+  id: string;
+  name: string;
+  paper: PaperSize;
+  docMode: DocOutputMode;
+  borderless: boolean;
+  offsetXmm: number;
+  offsetYmm: number;
+  scalePercent: number;
+}
+
+export interface ShopStats {
+  date?: string;
+  sheetsPrintedToday: number;
+  jobsCompletedToday: number;
+}

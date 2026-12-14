@@ -126,14 +126,26 @@ export const ShopDashboardModal: React.FC<ShopDashboardModalProps> = ({
               <span className="text-xs font-bold uppercase tracking-wider text-[#0F172A]">
                 Today&apos;s Counter Activity {stats.date ? `(${stats.date})` : ''}
               </span>
-              <button
-                type="button"
-                onClick={onRefreshStats}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#FFFFFF] border border-[#E2E8F0] hover:bg-[#F1F5F9] text-[11px] font-medium text-[#475569]"
-              >
-                <RefreshCw className="w-3 h-3" />
-                <span>Refresh</span>
-              </button>
+              <div className="flex items-center gap-2">
+                <span
+                  data-testid="persistence-badge"
+                  className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium border ${
+                    stats.persistence === 'supabase'
+                      ? 'bg-[#ECFDF5] text-[#047857] border-[#A7F3D0]'
+                      : 'bg-[#FFFFFF] text-[#475569] border-[#E2E8F0]'
+                  }`}
+                >
+                  {stats.persistence === 'supabase' ? 'Supabase Synced' : 'Local JSON'}
+                </span>
+                <button
+                  type="button"
+                  onClick={onRefreshStats}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#FFFFFF] border border-[#E2E8F0] hover:bg-[#F1F5F9] text-[11px] font-medium text-[#475569]"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  <span>Refresh</span>
+                </button>
+              </div>
             </div>
             <div className="grid grid-cols-3 gap-3">
               <div className="bg-[#FFFFFF] border border-[#E2E8F0] rounded-md p-3">

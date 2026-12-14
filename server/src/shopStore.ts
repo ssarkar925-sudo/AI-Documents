@@ -50,10 +50,27 @@ export const DEFAULT_PRINTER_PROFILES: PrinterProfile[] = [
   },
 ];
 
+export interface SupabaseShopConfig {
+  url: string;
+  key: string;
+  shopId?: string;
+}
+
+export interface ShopStoreOptions {
+  configPath?: string;
+  supabase?: SupabaseShopConfig | false;
+}
+
 interface PersistedShopConfig {
   profiles: PrinterProfile[];
   pricing: ShopPricing;
   stats: ShopStats;
+}
+
+interface SupabaseShopStatePayload {
+  profiles?: PrinterProfile[];
+  pricing?: Partial<ShopPricing>;
+  stats?: Partial<ShopStats>;
 }
 
 function getTodayIso(): string {
@@ -62,10 +79,13 @@ function getTodayIso(): string {
 
 /**
  * Lightweight shop counter store persisting printer profiles, pricing & daily counts
- * in `server/shop-config.json` (zero customer PII or images stored).
+ * via Supabase RPCs when configured, with automatic fallback to `server/shop-config.json`
+ * (zero customer PII or images stored).
  */
 export class ShopStore {
   public readonly configPath: string;
+  private readonly explicitSupabaseConfig?: SupabaseShopConfig | false;
+  private readonly customConfigPathProvided: boolean;
   private profiles: PrinterProfile[] = DEFAULT_PRINTER_PROFILES.map((p) => ({ ...p }));
   private pricing: ShopPricing = { ...DEFAULT_SHOP_PRICING };
   private stats: ShopStats = {
@@ -76,9 +96,83 @@ export class ShopStore {
   };
   private completedJobIdsToday = new Set<string>();
   private loaded = false;
+  private supabaseConnected = false;
 
-  constructor(configPath = DEFAULT_SHOP_CONFIG_PATH) {
-    this.configPath = configPath;
+  constructor(configPathOrOptions: string | ShopStoreOptions = DEFAULT_SHOP_CONFIG_PATH) {
+    if (typeof configPathOrOptions === 'string') {
+      this.configPath = configPathOrOptions;
+      this.customConfigPathProvided = configPathOrOptions !== DEFAULT_SHOP_CONFIG_PATH;
+    } else {
+      this.configPath = configPathOrOptions.configPath ?? DEFAULT_SHOP_CONFIG_PATH;
+      this.explicitSupabaseConfig = configPathOrOptions.supabase;
+      this.customConfigPathProvided =
+        Boolean(configPathOrOptions.configPath) &&
+        configPathOrOptions.configPath !== DEFAULT_SHOP_CONFIG_PATH;
+    }
+  }
+
+  private getSupabaseConfig(): Required<SupabaseShopConfig> | null {
+    if (this.explicitSupabaseConfig === false) return null;
+    if (this.explicitSupabaseConfig) {
+      const url = this.explicitSupabaseConfig.url.trim().replace(/\/+$/, '');
+      const key = this.explicitSupabaseConfig.key.trim();
+      const shopId = (this.explicitSupabaseConfig.shopId || 'default-shop').trim() || 'default-shop';
+      return url && key ? { url, key, shopId } : null;
+    }
+    // Keep custom-path unit tests isolated unless Supabase config is passed explicitly.
+    if (this.customConfigPathProvided || process.env.VITEST === 'true') return null;
+
+    const url = (process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
+    const key = (
+      process.env.SUPABASE_SERVICE_ROLE_KEY ||
+      process.env.SUPABASE_PUBLISHABLE_KEY ||
+      process.env.SUPABASE_ANON_KEY ||
+      ''
+    ).trim();
+    const shopId = (process.env.SUPABASE_SHOP_ID || 'default-shop').trim() || 'default-shop';
+    return url && key ? { url, key, shopId } : null;
+  }
+
+  private async callSupabaseRpc<T>(fnName: string, body: Record<string, unknown>): Promise<T | null> {
+    const cfg = this.getSupabaseConfig();
+    if (!cfg) return null;
+
+    try {
+      const response = await fetch(`${cfg.url}/rest/v1/rpc/${fnName}`, {
+        method: 'POST',
+        headers: {
+          apikey: cfg.key,
+          Authorization: `Bearer ${cfg.key}`,
+          'Content-Type': 'application/json',
+          'x-shop-id': cfg.shopId,
+        },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!response.ok) {
+        const text = await response.text().catch(() => '');
+        console.warn(`[ShopStore] Supabase RPC ${fnName} failed (${response.status}): ${text}`);
+        this.supabaseConnected = false;
+        return null;
+      }
+      this.supabaseConnected = true;
+      return (await response.json()) as T;
+    } catch (err) {
+      console.warn(
+        `[ShopStore] Supabase RPC ${fnName} error:`,
+        err instanceof Error ? err.message : String(err),
+      );
+      this.supabaseConnected = false;
+      return null;
+    }
+  }
+
+  getPersistenceStatus(): { persistence: 'supabase' | 'local-json'; supabaseConnected: boolean } {
+    const enabled = Boolean(this.getSupabaseConfig());
+    return {
+      persistence: enabled && this.supabaseConnected ? 'supabase' : 'local-json',
+      supabaseConnected: enabled && this.supabaseConnected,
+    };
   }
 
   private async ensureLoaded(): Promise<void> {
@@ -106,6 +200,32 @@ export class ShopStore {
     } catch {
       // First run or missing file — keep defaults
     }
+
+    const cfg = this.getSupabaseConfig();
+    if (cfg) {
+      const remote = await this.callSupabaseRpc<SupabaseShopStatePayload>('get_shop_state', {
+        p_shop_id: cfg.shopId,
+        p_stat_date: getTodayIso(),
+      });
+      if (remote) {
+        if (Array.isArray(remote.profiles) && remote.profiles.length > 0) {
+          this.profiles = remote.profiles;
+        }
+        if (remote.pricing && typeof remote.pricing === 'object') {
+          this.pricing = { ...DEFAULT_SHOP_PRICING, ...remote.pricing };
+        }
+        if (remote.stats && typeof remote.stats.date === 'string') {
+          this.stats = {
+            date: remote.stats.date,
+            sheetsPrintedToday: Number(remote.stats.sheetsPrintedToday) || 0,
+            jobsCompletedToday: Number(remote.stats.jobsCompletedToday) || 0,
+            revenueToday: Number(remote.stats.revenueToday) || 0,
+          };
+        }
+        await this.saveLocal();
+      }
+    }
+
     this.loaded = true;
     this.rolloverIfNewDay();
   }
@@ -125,7 +245,7 @@ export class ShopStore {
     return false;
   }
 
-  private async save(): Promise<void> {
+  private async saveLocal(): Promise<void> {
     const payload: PersistedShopConfig = {
       profiles: this.profiles,
       pricing: this.pricing,
@@ -173,7 +293,21 @@ export class ShopStore {
       this.profiles.push(profile);
     }
 
-    await this.save();
+    await this.saveLocal();
+    const cfg = this.getSupabaseConfig();
+    if (cfg) {
+      await this.callSupabaseRpc<PrinterProfile>('upsert_printer_profile', {
+        p_shop_id: cfg.shopId,
+        p_id: profile.id,
+        p_name: profile.name,
+        p_paper: profile.paper,
+        p_doc_mode: profile.docMode,
+        p_borderless: profile.borderless,
+        p_offset_x_mm: profile.offsetXmm,
+        p_offset_y_mm: profile.offsetYmm,
+        p_scale_percent: profile.scalePercent,
+      });
+    }
     return { ...profile };
   }
 
@@ -182,7 +316,14 @@ export class ShopStore {
     const before = this.profiles.length;
     this.profiles = this.profiles.filter((p) => p.id !== id);
     if (this.profiles.length === before) return false;
-    await this.save();
+    await this.saveLocal();
+    const cfg = this.getSupabaseConfig();
+    if (cfg) {
+      await this.callSupabaseRpc<boolean>('delete_printer_profile', {
+        p_shop_id: cfg.shopId,
+        p_id: id,
+      });
+    }
     return true;
   }
 
@@ -194,7 +335,21 @@ export class ShopStore {
   async updatePricing(input: Partial<ShopPricing>): Promise<ShopPricing> {
     await this.ensureLoaded();
     this.pricing = { ...this.pricing, ...input };
-    await this.save();
+    await this.saveLocal();
+    const cfg = this.getSupabaseConfig();
+    if (cfg) {
+      await this.callSupabaseRpc<ShopPricing>('update_shop_pricing', {
+        p_shop_id: cfg.shopId,
+        p_currency: this.pricing.currency,
+        p_doc_clean: this.pricing.docClean,
+        p_doc_color: this.pricing.docColor,
+        p_id_card: this.pricing.idCard,
+        p_aadhaar_pan: this.pricing.aadhaarPan,
+        p_passport_8up: this.pricing.passport8up,
+        p_photo_4x6: this.pricing.photo4x6,
+        p_portal_export: this.pricing.portalExport,
+      });
+    }
     return { ...this.pricing };
   }
 
@@ -222,7 +377,10 @@ export class ShopStore {
 
   async getStats(): Promise<ShopStats> {
     await this.ensureLoaded();
-    return { ...this.stats };
+    return {
+      ...this.stats,
+      ...this.getPersistenceStatus(),
+    };
   }
 
   async recordSheetPrinted(
@@ -232,24 +390,76 @@ export class ShopStore {
   ): Promise<ShopStats> {
     await this.ensureLoaded();
     const pages = Math.max(1, pageCount);
+    const revenueDelta = this.getUnitPriceForPreset(preset) * pages;
+    const isNewJob = !this.completedJobIdsToday.has(jobId);
+
     this.stats.sheetsPrintedToday += pages;
-    this.stats.revenueToday += this.getUnitPriceForPreset(preset) * pages;
-    if (!this.completedJobIdsToday.has(jobId)) {
+    this.stats.revenueToday += revenueDelta;
+    if (isNewJob) {
       this.completedJobIdsToday.add(jobId);
       this.stats.jobsCompletedToday += 1;
     }
-    await this.save();
-    return { ...this.stats };
+
+    const cfg = this.getSupabaseConfig();
+    if (cfg) {
+      const remoteStats = await this.callSupabaseRpc<Partial<ShopStats>>('record_shop_activity', {
+        p_shop_id: cfg.shopId,
+        p_stat_date: getTodayIso(),
+        p_sheets_delta: pages,
+        p_revenue_delta: revenueDelta,
+        p_is_new_job: isNewJob,
+      });
+      if (remoteStats && typeof remoteStats.date === 'string') {
+        this.stats = {
+          date: remoteStats.date,
+          sheetsPrintedToday: Number(remoteStats.sheetsPrintedToday) || 0,
+          jobsCompletedToday: Number(remoteStats.jobsCompletedToday) || 0,
+          revenueToday: Number(remoteStats.revenueToday) || 0,
+        };
+      }
+    }
+
+    await this.saveLocal();
+    return {
+      ...this.stats,
+      ...this.getPersistenceStatus(),
+    };
   }
 
   async recordPortalExport(jobId: string): Promise<ShopStats> {
     await this.ensureLoaded();
-    this.stats.revenueToday += this.pricing.portalExport;
-    if (!this.completedJobIdsToday.has(jobId)) {
+    const revenueDelta = this.pricing.portalExport;
+    const isNewJob = !this.completedJobIdsToday.has(jobId);
+
+    this.stats.revenueToday += revenueDelta;
+    if (isNewJob) {
       this.completedJobIdsToday.add(jobId);
       this.stats.jobsCompletedToday += 1;
     }
-    await this.save();
-    return { ...this.stats };
+
+    const cfg = this.getSupabaseConfig();
+    if (cfg) {
+      const remoteStats = await this.callSupabaseRpc<Partial<ShopStats>>('record_shop_activity', {
+        p_shop_id: cfg.shopId,
+        p_stat_date: getTodayIso(),
+        p_sheets_delta: 0,
+        p_revenue_delta: revenueDelta,
+        p_is_new_job: isNewJob,
+      });
+      if (remoteStats && typeof remoteStats.date === 'string') {
+        this.stats = {
+          date: remoteStats.date,
+          sheetsPrintedToday: Number(remoteStats.sheetsPrintedToday) || 0,
+          jobsCompletedToday: Number(remoteStats.jobsCompletedToday) || 0,
+          revenueToday: Number(remoteStats.revenueToday) || 0,
+        };
+      }
+    }
+
+    await this.saveLocal();
+    return {
+      ...this.stats,
+      ...this.getPersistenceStatus(),
+    };
   }
 }

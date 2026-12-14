@@ -165,6 +165,8 @@ export interface ShopStats {
   sheetsPrintedToday: number;
   jobsCompletedToday: number;
   revenueToday: number;
+  persistence?: 'supabase' | 'local-json';
+  supabaseConnected?: boolean;
 }
 
 export type DpiStatus = 'ok' | 'warn' | 'low';

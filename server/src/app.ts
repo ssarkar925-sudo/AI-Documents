@@ -215,9 +215,11 @@ export function createApp(options: CreateAppOptions = {}) {
   });
 
   // Health endpoint
-  app.get('/api/health', (_req: Request, res: Response) => {
+  app.get('/api/health', async (_req: Request, res: Response) => {
     const configuredProviders = getConfiguredAiProviders();
     const aiProvider = configuredProviders[0] ?? 'cloud-cv-worker';
+    await shopStore.getStats();
+    const persistenceStatus = shopStore.getPersistenceStatus();
     res.json({
       ok: true,
       service: 'docprint-studio-server',
@@ -226,6 +228,7 @@ export function createApp(options: CreateAppOptions = {}) {
       configuredProviders,
       ttlSeconds: jobManager.ttlSeconds,
       pinRequired: Boolean(process.env.SHOP_PIN?.trim()),
+      ...persistenceStatus,
     });
   });
 

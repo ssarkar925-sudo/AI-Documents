@@ -36,6 +36,10 @@ Set `SHOP_PIN=1234` in `server/.env` (or cloud environment variables) to lock co
 
 Set any of `GEMINI_API_KEY`, `OPENAI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`, or `CLOUD_AI_ENDPOINT` in `server/.env` for smart Vision quad detection and Aadhaar cutout notes. Without external keys, DocPrint Studio runs its built-in high-speed local CV pipeline (`sharp` + projective warp + illumination deshadow + adaptive binarization).
 
+## Optional Supabase Shop Persistence
+
+Set `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, and `SUPABASE_SHOP_ID` in `server/.env` to persist **only** shop printer calibration profiles, pricing, and aggregated daily counters (`printer_profiles`, `shop_pricing`, `daily_stats`) via Supabase RPCs, with automatic fallback to `server/shop-config.json`. Customer documents and ID/passport photos are **never** uploaded to Supabase and remain strictly ephemeral in `server/tmp-jobs/`.
+
 ## Windows Silent Print Bridge
 
 On Windows PCs, `POST /api/shop/print-silent` renders a 300 DPI sheet PDF and invokes `scripts/print-bridge.ps1` (supports SumatraPDF `-print-to`, Adobe Reader, or Windows `PrintTo`).

@@ -170,6 +170,8 @@ export interface ShopStats {
   sheetsPrintedToday: number;
   jobsCompletedToday: number;
   revenueToday?: number;
+  persistence?: 'supabase' | 'local-json';
+  supabaseConnected?: boolean;
 }
 
 export interface ShopPricing {
@@ -187,6 +189,8 @@ export interface HealthStatus {
   ok: boolean;
   pinRequired?: boolean;
   aiProvider?: string;
+  persistence?: 'supabase' | 'local-json';
+  supabaseConnected?: boolean;
 }
 
 export interface PortalExportResult {

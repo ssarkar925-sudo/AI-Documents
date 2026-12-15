@@ -397,26 +397,35 @@ export class JobManager {
 
   async ensureItemFilesLocal(job: JobRecord, itemIds?: string[]): Promise<void> {
     if (!this.isBlobEnabled()) return;
+    await fs.mkdir(job.dirPath, { recursive: true });
     const targets =
       itemIds && itemIds.length > 0
         ? job.items.filter((i) => itemIds.includes(i.itemId))
         : job.items;
     const paths = targets.flatMap((i) =>
-      [i.originalPath, i.processedPath].filter((p): p is string => Boolean(p)),
+      [i.originalPath, i.proxyPath, i.processedPath, i.processedProxyPath].filter(
+        (p): p is string => Boolean(p),
+      ),
     );
     await Promise.all(paths.map((p) => this.ensureFileLocal(job.jobId, p).catch(() => undefined)));
   }
 
   async ensureJob(jobId: string): Promise<JobRecord | undefined> {
-    const existing = this.getJob(jobId);
-    if (existing) return existing;
-    if (!this.isBlobEnabled()) return undefined;
+    if (!this.isBlobEnabled()) {
+      return this.getJob(jobId);
+    }
+
+    const cached = this.jobs.get(jobId);
+    if (cached?.wiped) return undefined;
 
     const result = await get(this.blobKey(jobId, 'meta.json'), {
       access: 'private',
       useCache: false,
     }).catch(() => null);
-    if (!result || result.statusCode !== 200 || !result.stream) return undefined;
+    if (!result || result.statusCode !== 200 || !result.stream) {
+      this.jobs.delete(jobId);
+      return undefined;
+    }
 
     const raw = await new Response(result.stream).text();
     const record = JSON.parse(raw) as JobRecord;

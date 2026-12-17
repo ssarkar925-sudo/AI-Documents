@@ -32,6 +32,8 @@ export type FormalAttire = 'none' | 'suit-tie' | 'blazer-shirt' | 'white-collar'
 
 export type SlotType = 'front' | 'back';
 
+export type SampleType = 'document' | 'id-pair' | 'passport';
+
 export type DpiStatus = 'ok' | 'warn' | 'low';
 
 export type CloudItemState = 'uploading' | 'processing' | 'ready' | 'error';
@@ -108,6 +110,7 @@ export interface JobItem {
 
 export interface JobInfo {
   jobId: string;
+  jobToken?: string;
   createdAt: string;
   expiresAt: string;
   ttlSeconds: number;
@@ -185,9 +188,20 @@ export interface ShopPricing {
   portalExport: number;
 }
 
+export interface ShopSettings {
+  shopName: string;
+  receiptSubtitle: string;
+  receiptFooter: string;
+  receiptWidthMm: 58 | 80;
+  jobTtlSeconds: number;
+  pinSource?: 'env' | 'ui' | 'none';
+}
+
 export interface HealthStatus {
   ok: boolean;
+  version?: string;
   pinRequired?: boolean;
+  pinSource?: 'env' | 'ui' | 'none';
   aiProvider?: string;
   persistence?: 'supabase' | 'local-json';
   supabaseConnected?: boolean;

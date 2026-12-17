@@ -3,11 +3,19 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { SERVER_ROOT } from './jobManager.js';
-import type { PresetId, PrinterProfile, ShopPricing, ShopStats } from './types.js';
+import type { PresetId, PrinterProfile, ShopPricing, ShopSettings, ShopStats } from './types.js';
 
 export const DEFAULT_SHOP_CONFIG_PATH = process.env.VERCEL
   ? path.join(os.tmpdir(), 'docprint-shop-config.json')
   : path.join(SERVER_ROOT, 'shop-config.json');
+
+export const DEFAULT_SHOP_SETTINGS: ShopSettings = {
+  shopName: 'DocPrint Studio',
+  receiptSubtitle: 'PRINT & DOCUMENT COUNTER',
+  receiptFooter: 'Customer files auto-wiped',
+  receiptWidthMm: 80,
+  jobTtlSeconds: 1800,
+};
 
 export const DEFAULT_SHOP_PRICING: ShopPricing = {
   currency: '₹',
@@ -68,12 +76,30 @@ interface PersistedShopConfig {
   profiles: PrinterProfile[];
   pricing: ShopPricing;
   stats: ShopStats;
+  settings?: ShopSettings;
+  pinHash?: string | null;
 }
 
 interface SupabaseShopStatePayload {
   profiles?: PrinterProfile[];
   pricing?: Partial<ShopPricing>;
   stats?: Partial<ShopStats>;
+  settings?: Partial<ShopSettings> & { pinHash?: string | null };
+}
+
+function hashPin(pin: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const digest = crypto.scryptSync(pin, salt, 32).toString('hex');
+  return `${salt}:${digest}`;
+}
+
+function verifyPinHash(pin: string, stored: string): boolean {
+  const parts = stored.split(':');
+  if (parts.length !== 2) return false;
+  const [salt, hex] = parts;
+  const expected = Buffer.from(hex, 'hex');
+  const actual = crypto.scryptSync(pin, salt, expected.length);
+  return expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
 }
 
 function getTodayIso(): string {
@@ -91,6 +117,8 @@ export class ShopStore {
   private readonly customConfigPathProvided: boolean;
   private profiles: PrinterProfile[] = DEFAULT_PRINTER_PROFILES.map((p) => ({ ...p }));
   private pricing: ShopPricing = { ...DEFAULT_SHOP_PRICING };
+  private settings: ShopSettings = { ...DEFAULT_SHOP_SETTINGS };
+  private pinHash: string | null = null;
   private stats: ShopStats = {
     date: getTodayIso(),
     sheetsPrintedToday: 0,
@@ -192,6 +220,12 @@ export class ShopStore {
       if (parsed.pricing && typeof parsed.pricing === 'object') {
         this.pricing = { ...DEFAULT_SHOP_PRICING, ...parsed.pricing };
       }
+      if (parsed.settings && typeof parsed.settings === 'object') {
+        this.settings = { ...DEFAULT_SHOP_SETTINGS, ...parsed.settings };
+      }
+      if (typeof parsed.pinHash === 'string' && parsed.pinHash.includes(':')) {
+        this.pinHash = parsed.pinHash;
+      }
       if (parsed.stats && typeof parsed.stats.date === 'string') {
         this.stats = {
           date: parsed.stats.date,
@@ -216,6 +250,11 @@ export class ShopStore {
         }
         if (remote.pricing && typeof remote.pricing === 'object') {
           this.pricing = { ...DEFAULT_SHOP_PRICING, ...remote.pricing };
+        }
+        if (remote.settings && typeof remote.settings === 'object') {
+          const { pinHash, ...restSettings } = remote.settings;
+          this.settings = { ...DEFAULT_SHOP_SETTINGS, ...restSettings };
+          this.pinHash = typeof pinHash === 'string' && pinHash.includes(':') ? pinHash : null;
         }
         if (remote.stats && typeof remote.stats.date === 'string') {
           this.stats = {
@@ -253,9 +292,79 @@ export class ShopStore {
       profiles: this.profiles,
       pricing: this.pricing,
       stats: this.stats,
+      settings: this.settings,
+      pinHash: this.pinHash,
     };
     await fs.mkdir(path.dirname(this.configPath), { recursive: true });
     await fs.writeFile(this.configPath, JSON.stringify(payload, null, 2), 'utf8');
+  }
+
+  async getSettings(): Promise<ShopSettings> {
+    await this.ensureLoaded();
+    return {
+      ...this.settings,
+      pinSource: this.getPinSource(),
+    };
+  }
+
+  async updateSettings(input: Partial<ShopSettings>): Promise<ShopSettings> {
+    await this.ensureLoaded();
+    const cleanPatch = { ...input };
+    delete cleanPatch.pinSource;
+    this.settings = { ...this.settings, ...cleanPatch };
+    await this.saveLocal();
+    const cfg = this.getSupabaseConfig();
+    if (cfg) {
+      await this.callSupabaseRpc<ShopSettings>('update_shop_settings', {
+        p_shop_id: cfg.shopId,
+        p_shop_name: this.settings.shopName,
+        p_receipt_subtitle: this.settings.receiptSubtitle,
+        p_receipt_footer: this.settings.receiptFooter,
+        p_receipt_width_mm: this.settings.receiptWidthMm,
+        p_job_ttl_seconds: this.settings.jobTtlSeconds,
+      });
+    }
+    return { ...this.settings, pinSource: this.getPinSource() };
+  }
+
+  getPinSource(): 'env' | 'ui' | 'none' {
+    if (process.env.SHOP_PIN?.trim()) return 'env';
+    return this.pinHash ? 'ui' : 'none';
+  }
+
+  async isPinRequired(): Promise<boolean> {
+    if (process.env.SHOP_PIN?.trim()) return true;
+    await this.ensureLoaded();
+    return Boolean(this.pinHash);
+  }
+
+  async setCounterPin(pin: string | null): Promise<{ pinSource: 'env' | 'ui' | 'none' }> {
+    await this.ensureLoaded();
+    const trimmed = typeof pin === 'string' ? pin.trim() : '';
+    this.pinHash = trimmed ? hashPin(trimmed) : null;
+    await this.saveLocal();
+    const cfg = this.getSupabaseConfig();
+    if (cfg) {
+      await this.callSupabaseRpc<boolean>('set_shop_pin', {
+        p_shop_id: cfg.shopId,
+        p_pin_hash: this.pinHash,
+      });
+    }
+    return { pinSource: this.getPinSource() };
+  }
+
+  async verifyCounterPin(provided: string): Promise<boolean> {
+    const clean = provided.trim();
+    const envPin = process.env.SHOP_PIN?.trim();
+    if (envPin) {
+      const a = Buffer.from(envPin);
+      const b = Buffer.from(clean);
+      return a.length === b.length && crypto.timingSafeEqual(a, b);
+    }
+    await this.ensureLoaded();
+    if (!this.pinHash) return true;
+    if (!clean) return false;
+    return verifyPinHash(clean, this.pinHash);
   }
 
   async getProfiles(): Promise<PrinterProfile[]> {

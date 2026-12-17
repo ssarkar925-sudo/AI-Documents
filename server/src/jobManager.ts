@@ -53,6 +53,7 @@ export interface PublicJobItem {
 
 export interface PublicJobView {
   jobId: string;
+  jobToken: string;
   createdAt: string;
   expiresAt: string;
   ttlSeconds: number;
@@ -330,13 +331,17 @@ export class JobManager {
   private readonly sseClients = new Map<string, Set<Response>>();
   private readonly explicitUseBlob?: boolean;
   public readonly tmpJobsDir: string;
-  public readonly ttlSeconds: number;
+  public ttlSeconds: number;
   private sweepTimer: NodeJS.Timeout | null = null;
 
   constructor(options: JobManagerOptions = {}) {
     this.tmpJobsDir = options.tmpJobsDir ?? DEFAULT_TMP_JOBS_DIR;
     this.ttlSeconds = options.ttlSeconds ?? DEFAULT_TTL_SECONDS;
     this.explicitUseBlob = options.useBlob;
+  }
+
+  setDefaultTtlSeconds(ttlSeconds: number): void {
+    this.ttlSeconds = Math.max(300, Math.min(7200, Math.round(ttlSeconds)));
   }
 
   private isBlobEnabled(): boolean {
@@ -1025,6 +1030,7 @@ export class JobManager {
     const ttlSecondsRemaining = Math.max(0, Math.round((job.expiresAt - Date.now()) / 1000));
     return {
       jobId: job.jobId,
+      jobToken: job.token,
       createdAt: new Date(job.createdAt).toISOString(),
       expiresAt: new Date(job.expiresAt).toISOString(),
       ttlSeconds: job.ttlSeconds,

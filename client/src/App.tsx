@@ -1,14 +1,17 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  clearAuthSession,
   createJob,
   deleteShopProfile,
   fetchHealth,
   fetchReceiptBlob,
   fetchShopPricing,
   fetchShopProfiles,
+  fetchShopSettings,
   fetchShopStats,
   getApiShopPin,
   getJob,
+  loadSampleFiles,
   portalExportItem,
   printSilent,
   processJobItems,
@@ -19,8 +22,10 @@ import {
   setApiShopPin,
   splitJobItem,
   subscribeJobEvents,
+  updateCounterPin,
   updateItemSlot,
   updateShopPricing,
+  updateShopSettings,
   uploadDataUrl,
   uploadFiles,
   verifyShopPin,
@@ -40,8 +45,10 @@ import {
   PresetId,
   PrinterProfile,
   RenderSheetPayload,
+  SampleType,
   SheetConfig,
   ShopPricing,
+  ShopSettings,
   ShopStats,
   SlotType,
 } from './types';
@@ -113,14 +120,24 @@ const CounterWorkspace: React.FC = () => {
     portalExport: 10,
   });
   const [pinRequired, setPinRequired] = useState<boolean>(false);
+  const [pinSource, setPinSource] = useState<'env' | 'ui' | 'none'>('none');
   const [pinUnlocked, setPinUnlocked] = useState<boolean>(false);
   const [pinInput, setPinInput] = useState<string>('');
   const [pinError, setPinError] = useState<string | null>(null);
   const [pinChecking, setPinChecking] = useState<boolean>(false);
+  const [loadingSample, setLoadingSample] = useState<boolean>(false);
   const [portalExporting, setPortalExporting] = useState<boolean>(false);
   const [silentPrint, setSilentPrint] = useState<boolean>(false);
   const [printingReceipt, setPrintingReceipt] = useState<boolean>(false);
   const [receiptWidthMm, setReceiptWidthMm] = useState<58 | 80>(80);
+  const [shopSettings, setShopSettings] = useState<ShopSettings>({
+    shopName: 'DocPrint Studio',
+    receiptSubtitle: 'Print & Document Counter',
+    receiptFooter: 'Files auto-wipe after privacy timer.',
+    receiptWidthMm: 80,
+    jobTtlSeconds: 1800,
+    pinSource: 'none',
+  });
   const [scanning, setScanning] = useState<boolean>(false);
   const [tabs, setTabs] = useState<CustomerSession[]>(() => [
     {
@@ -274,16 +291,24 @@ const CounterWorkspace: React.FC = () => {
 
   const refreshShopData = useCallback(async () => {
     try {
-      const [profiles, stats, pricing] = await Promise.all([
+      const [profiles, stats, pricing, settings] = await Promise.all([
         fetchShopProfiles(),
         fetchShopStats(),
         fetchShopPricing().catch(() => null),
+        fetchShopSettings().catch(() => null),
       ]);
       setPrinterProfiles(profiles);
       setActiveProfileId((curr) => curr ?? profiles[0]?.id ?? null);
       setShopStats(stats);
       if (pricing) {
         setShopPricing(pricing);
+      }
+      if (settings) {
+        setShopSettings(settings);
+        setReceiptWidthMm(settings.receiptWidthMm);
+        if (settings.pinSource) {
+          setPinSource(settings.pinSource);
+        }
       }
     } catch {
       // Non-blocking if shop endpoints are temporarily unavailable
@@ -296,6 +321,11 @@ const CounterWorkspace: React.FC = () => {
       try {
         const health = await fetchHealth();
         if (cancelled) return;
+        if (health.pinSource) {
+          setPinSource(health.pinSource);
+        } else if (health.pinRequired) {
+          setPinSource('env');
+        }
         if (health.pinRequired) {
           setPinRequired(true);
           const storedPin = getApiShopPin();
@@ -303,6 +333,7 @@ const CounterWorkspace: React.FC = () => {
             const ok = await verifyShopPin(storedPin).catch(() => false);
             if (cancelled) return;
             if (ok) {
+              setApiShopPin('');
               setPinUnlocked(true);
               initNewJob();
               refreshShopData();
@@ -342,13 +373,15 @@ const CounterWorkspace: React.FC = () => {
           setPinError('Invalid counter PIN. Try again.');
           return;
         }
-        setApiShopPin(pinInput.trim());
+        setApiShopPin('');
         setPinUnlocked(true);
         setPinInput('');
         initNewJob();
         refreshShopData();
-      } catch {
-        setPinError('Unable to verify PIN right now.');
+      } catch (err) {
+        setPinError(
+          err instanceof Error && err.message ? err.message : 'Unable to verify PIN right now.'
+        );
       } finally {
         setPinChecking(false);
       }
@@ -1713,6 +1746,103 @@ const CounterWorkspace: React.FC = () => {
     [showToast]
   );
 
+  const handleSaveSettings = useCallback(
+    async (patch: Partial<Omit<ShopSettings, 'pinSource'>>) => {
+      const updated = await updateShopSettings(patch);
+      setShopSettings(updated);
+      setReceiptWidthMm(updated.receiptWidthMm);
+      showToast('Shop branding & privacy timer saved.');
+    },
+    [showToast]
+  );
+
+  const handleSaveCounterPin = useCallback(
+    async (pin: string | null) => {
+      const res = await updateCounterPin(pin);
+      setPinRequired(res.pinRequired);
+      setPinSource(res.pinSource);
+      if (res.pinRequired && pin) {
+        await verifyShopPin(pin);
+        setPinUnlocked(true);
+      }
+      showToast(res.pinRequired ? 'Counter PIN updated.' : 'Counter PIN disabled.');
+    },
+    [showToast]
+  );
+
+  const handleLockCounter = useCallback(() => {
+    clearAuthSession();
+    setShopModalOpen(false);
+    setPinUnlocked(false);
+    setPinError(null);
+  }, []);
+
+  const handleLoadSample = useCallback(
+    async (sampleType: SampleType) => {
+      let currentJob = jobRef.current;
+      if (!currentJob) {
+        await initNewJob();
+        currentJob = jobRef.current;
+      }
+      if (!currentJob) return;
+
+      const targetJobId = currentJob.jobId;
+      const targetPreset: PresetId =
+        sampleType === 'id-pair'
+          ? 'id-fb-a4'
+          : sampleType === 'passport'
+            ? 'passport-8up-4x6'
+            : 'doc-clean-a4';
+      const presetCfg = getPresetConfig(targetPreset, sheet.passportSize);
+      manualModeLockedRef.current = true;
+      setBaseMode(presetCfg.mode);
+      setPreset(targetPreset);
+      setSheet(presetCfg.sheet);
+      setLoadingSample(true);
+
+      try {
+        const items = await loadSampleFiles(targetJobId, sampleType);
+        if (items.length === 0) return;
+
+        const recipe: PipelineRecipe = {
+          ...createDefaultRecipe(presetCfg.mode),
+          ...presetCfg.recipePatch,
+          mode: presetCfg.mode,
+          quad: undefined,
+          crop: undefined,
+          autoQuad: true,
+          aiEnhance: true,
+        };
+        const prepared = items.map((it) => {
+          autoProcessedIdsRef.current.add(it.itemId);
+          autoAdaptedItemIdsRef.current.add(it.itemId);
+          return { ...it, recipe };
+        });
+
+        updateJobForTarget(targetJobId, (prev) => ({
+          ...prev,
+          items: [...prev.items, ...prepared],
+        }));
+        if (jobRef.current?.jobId === targetJobId) {
+          setActiveItemId(prepared[0].itemId);
+        }
+        updateTabMetaForJob(targetJobId, { activeItemId: prepared[0].itemId });
+        await runProcess(
+          prepared.map((p) => p.itemId),
+          targetPreset,
+          recipe,
+          { jobId: targetJobId }
+        );
+        showToast('Sample loaded & processed.');
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Failed to load sample');
+      } finally {
+        setLoadingSample(false);
+      }
+    },
+    [initNewJob, runProcess, sheet.passportSize, showToast, updateJobForTarget, updateTabMetaForJob]
+  );
+
   const handleToggleAadhaarCutout = useCallback(
     (enabled: boolean) => {
       const currentJob = jobRef.current;
@@ -2137,6 +2267,8 @@ const CounterWorkspace: React.FC = () => {
           onDropFiles={handleFilesAdded}
           onOpenFiles={() => fileInputRef.current?.click()}
           onOpenQrModal={() => setQrModalOpen(true)}
+          onLoadSample={handleLoadSample}
+          loadingSample={loadingSample}
         />
 
         <CenterLiveCanvas
@@ -2215,6 +2347,9 @@ const CounterWorkspace: React.FC = () => {
         <ShopDashboardModal
           stats={shopStats}
           pricing={shopPricing}
+          settings={shopSettings}
+          pinRequired={pinRequired}
+          pinSource={pinSource}
           profiles={printerProfiles}
           activeProfileId={activeProfileId}
           receiptWidthMm={receiptWidthMm}
@@ -2223,6 +2358,9 @@ const CounterWorkspace: React.FC = () => {
           onSaveProfile={handleSaveProfile}
           onDeleteProfile={handleDeleteProfile}
           onSavePricing={handleSavePricing}
+          onSaveSettings={handleSaveSettings}
+          onSaveCounterPin={handleSaveCounterPin}
+          onLockCounter={handleLockCounter}
           onRefreshStats={refreshShopData}
           onClose={() => setShopModalOpen(false)}
         />

@@ -1,10 +1,20 @@
 import React, { useEffect, useState } from 'react';
-import { BarChart3, Check, IndianRupee, Plus, Printer, RefreshCw, Save, Trash2, X } from 'lucide-react';
-import { DocOutputMode, PaperSize, PrinterProfile, ShopPricing, ShopStats } from '../types';
+import { BarChart3, Check, IndianRupee, Lock, Plus, Printer, RefreshCw, Save, ShieldCheck, Trash2, X } from 'lucide-react';
+import { DocOutputMode, PaperSize, PrinterProfile, ShopPricing, ShopSettings, ShopStats } from '../types';
+
+const TTL_PRESETS: Array<{ label: string; seconds: number }> = [
+  { label: '5 min', seconds: 300 },
+  { label: '15 min', seconds: 900 },
+  { label: '30 min', seconds: 1800 },
+  { label: '60 min', seconds: 3600 },
+];
 
 interface ShopDashboardModalProps {
   stats: ShopStats;
   pricing: ShopPricing;
+  settings: ShopSettings;
+  pinRequired: boolean;
+  pinSource: 'env' | 'ui' | 'none';
   profiles: PrinterProfile[];
   activeProfileId: string | null;
   receiptWidthMm: 58 | 80;
@@ -13,6 +23,9 @@ interface ShopDashboardModalProps {
   onSaveProfile: (profile: Omit<PrinterProfile, 'id'>) => Promise<void>;
   onDeleteProfile: (id: string) => Promise<void>;
   onSavePricing: (pricing: ShopPricing) => Promise<void>;
+  onSaveSettings: (patch: Partial<Omit<ShopSettings, 'pinSource'>>) => Promise<void>;
+  onSaveCounterPin: (pin: string | null) => Promise<void>;
+  onLockCounter: () => void;
   onRefreshStats: () => Promise<void>;
   onClose: () => void;
 }
@@ -20,6 +33,9 @@ interface ShopDashboardModalProps {
 export const ShopDashboardModal: React.FC<ShopDashboardModalProps> = ({
   stats,
   pricing,
+  settings,
+  pinRequired,
+  pinSource,
   profiles,
   activeProfileId,
   receiptWidthMm,
@@ -28,9 +44,13 @@ export const ShopDashboardModal: React.FC<ShopDashboardModalProps> = ({
   onSaveProfile,
   onDeleteProfile,
   onSavePricing,
+  onSaveSettings,
+  onSaveCounterPin,
+  onLockCounter,
   onRefreshStats,
   onClose,
 }) => {
+  const [activeTab, setActiveTab] = useState<'overview' | 'branding'>('overview');
   const [name, setName] = useState('');
   const [paper, setPaper] = useState<PaperSize>('A4');
   const [docMode, setDocMode] = useState<DocOutputMode>('color-preserve');
@@ -40,12 +60,21 @@ export const ShopDashboardModal: React.FC<ShopDashboardModalProps> = ({
   const [scalePercent, setScalePercent] = useState(100);
   const [saving, setSaving] = useState(false);
   const [savingPrices, setSavingPrices] = useState(false);
+  const [savingSettings, setSavingSettings] = useState(false);
+  const [savingPin, setSavingPin] = useState(false);
   const [draftPricing, setDraftPricing] = useState<ShopPricing>(pricing);
+  const [draftSettings, setDraftSettings] = useState<ShopSettings>(settings);
+  const [newPin, setNewPin] = useState('');
+  const [pinMsg, setPinMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     setDraftPricing(pricing);
   }, [pricing]);
+
+  useEffect(() => {
+    setDraftSettings(settings);
+  }, [settings]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -101,25 +130,288 @@ export const ShopDashboardModal: React.FC<ShopDashboardModalProps> = ({
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="px-4 py-3 border-b border-[#E2E8F0] bg-[#F8FAFC] flex items-center justify-between">
+        <div className="px-4 py-3 border-b border-[#E2E8F0] bg-[#F8FAFC] flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <BarChart3 className="w-4 h-4 text-[#2563EB]" />
             <h3 id="shop-dashboard-title" className="text-sm font-bold text-[#0F172A]">
-              Shop Counter Dashboard & Printer Profiles
+              Shop Counter Dashboard
             </h3>
           </div>
-          <button
-            type="button"
-            aria-label="Close shop dashboard"
-            onClick={onClose}
-            className="p-1 rounded-md text-[#475569] hover:text-[#0F172A] hover:bg-[#E2E8F0]/50"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-2">
+            <div className="inline-flex rounded-md border border-[#E2E8F0] bg-[#FFFFFF] p-0.5">
+              <button
+                type="button"
+                onClick={() => setActiveTab('overview')}
+                className={`px-2.5 py-1 rounded text-[11px] font-semibold transition-colors ${
+                  activeTab === 'overview'
+                    ? 'bg-[#2563EB] text-white'
+                    : 'text-[#475569] hover:text-[#0F172A]'
+                }`}
+              >
+                Counter &amp; Printers
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('branding')}
+                className={`px-2.5 py-1 rounded text-[11px] font-semibold transition-colors ${
+                  activeTab === 'branding'
+                    ? 'bg-[#2563EB] text-white'
+                    : 'text-[#475569] hover:text-[#0F172A]'
+                }`}
+              >
+                Branding &amp; Security
+              </button>
+            </div>
+            <button
+              type="button"
+              aria-label="Close shop dashboard"
+              onClick={onClose}
+              className="p-1 rounded-md text-[#475569] hover:text-[#0F172A] hover:bg-[#E2E8F0]/50"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
         {/* Content */}
         <div className="p-4 space-y-5 overflow-y-auto">
+          {activeTab === 'branding' ? (
+            <div className="space-y-4">
+              {/* Shop Branding & Receipt */}
+              <div className="bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg p-3.5 space-y-3">
+                <div className="flex items-center justify-between">
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-[#0F172A]">
+                    Shop Branding &amp; Thermal Receipt
+                  </h4>
+                  <button
+                    type="button"
+                    disabled={savingSettings}
+                    onClick={async () => {
+                      setSavingSettings(true);
+                      try {
+                        await onSaveSettings({
+                          shopName: draftSettings.shopName.trim() || 'DocPrint Studio',
+                          receiptSubtitle: draftSettings.receiptSubtitle.trim(),
+                          receiptFooter: draftSettings.receiptFooter.trim(),
+                          receiptWidthMm: draftSettings.receiptWidthMm,
+                          jobTtlSeconds: draftSettings.jobTtlSeconds,
+                        });
+                      } finally {
+                        setSavingSettings(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-[11px] font-semibold disabled:opacity-50"
+                  >
+                    <Save className="w-3 h-3" />
+                    <span>{savingSettings ? 'Saving...' : 'Save Settings'}</span>
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] font-medium text-[#475569] mb-1">
+                      Shop Name (Receipt Header)
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={80}
+                      value={draftSettings.shopName}
+                      onChange={(e) =>
+                        setDraftSettings((prev) => ({ ...prev, shopName: e.target.value }))
+                      }
+                      placeholder="DocPrint Studio"
+                      className="w-full rounded-md border border-[#E2E8F0] bg-[#FFFFFF] px-2.5 py-1.5 text-xs text-[#0F172A] focus:outline-none focus:border-[#2563EB]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-[#475569] mb-1">
+                      Receipt Subtitle / Phone
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={120}
+                      value={draftSettings.receiptSubtitle}
+                      onChange={(e) =>
+                        setDraftSettings((prev) => ({ ...prev, receiptSubtitle: e.target.value }))
+                      }
+                      placeholder="Print & Document Counter"
+                      className="w-full rounded-md border border-[#E2E8F0] bg-[#FFFFFF] px-2.5 py-1.5 text-xs text-[#0F172A] focus:outline-none focus:border-[#2563EB]"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-medium text-[#475569] mb-1">
+                    Receipt Footer Note
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={160}
+                    value={draftSettings.receiptFooter}
+                    onChange={(e) =>
+                      setDraftSettings((prev) => ({ ...prev, receiptFooter: e.target.value }))
+                    }
+                    placeholder="Files auto-wipe after privacy timer."
+                    className="w-full rounded-md border border-[#E2E8F0] bg-[#FFFFFF] px-2.5 py-1.5 text-xs text-[#0F172A] focus:outline-none focus:border-[#2563EB]"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                  <div>
+                    <span className="block text-[11px] font-medium text-[#475569] mb-1">
+                      Privacy Auto-Wipe Timer (New Jobs)
+                    </span>
+                    <div className="inline-flex rounded-md border border-[#E2E8F0] bg-[#FFFFFF] p-0.5">
+                      {TTL_PRESETS.map((preset) => (
+                        <button
+                          key={preset.seconds}
+                          type="button"
+                          onClick={() =>
+                            setDraftSettings((prev) => ({ ...prev, jobTtlSeconds: preset.seconds }))
+                          }
+                          className={`px-2.5 py-1 rounded text-[11px] font-semibold transition-colors ${
+                            draftSettings.jobTtlSeconds === preset.seconds
+                              ? 'bg-[#2563EB] text-white'
+                              : 'text-[#475569] hover:text-[#0F172A]'
+                          }`}
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div>
+                    <span className="block text-[11px] font-medium text-[#475569] mb-1">
+                      Default Receipt Roll Width
+                    </span>
+                    <div className="inline-flex rounded-md border border-[#E2E8F0] bg-[#FFFFFF] p-0.5">
+                      {([80, 58] as const).map((w) => (
+                        <button
+                          key={w}
+                          type="button"
+                          onClick={() => {
+                            setDraftSettings((prev) => ({ ...prev, receiptWidthMm: w }));
+                            onChangeReceiptWidth(w);
+                          }}
+                          className={`px-2.5 py-1 rounded text-[11px] font-semibold transition-colors ${
+                            draftSettings.receiptWidthMm === w
+                              ? 'bg-[#2563EB] text-white'
+                              : 'text-[#475569] hover:text-[#0F172A]'
+                          }`}
+                        >
+                          {w} mm
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Counter PIN Security */}
+              <div className="bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg p-3.5 space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-1.5">
+                    <ShieldCheck className="w-4 h-4 text-[#2563EB]" />
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-[#0F172A]">
+                      Counter PIN Protection
+                    </h4>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium border ${
+                        pinRequired
+                          ? 'bg-[#ECFDF5] text-[#047857] border-[#A7F3D0]'
+                          : 'bg-[#FFFFFF] text-[#475569] border-[#E2E8F0]'
+                      }`}
+                    >
+                      {pinSource === 'env'
+                        ? 'Locked via Env'
+                        : pinRequired
+                          ? 'PIN Active'
+                          : 'No PIN Set'}
+                    </span>
+                    {pinRequired && (
+                      <button
+                        type="button"
+                        onClick={onLockCounter}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#FFFFFF] border border-[#E2E8F0] hover:bg-[#F1F5F9] text-[11px] font-semibold text-[#0F172A]"
+                      >
+                        <Lock className="w-3 h-3" />
+                        <span>Lock Counter</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {pinSource === 'env' ? (
+                  <p className="text-xs text-[#475569]">
+                    Counter PIN is enforced by the server <code className="px-1 py-0.5 bg-[#FFFFFF] border border-[#E2E8F0] rounded text-[11px]">SHOP_PIN</code> environment variable and cannot be changed from the UI.
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    <p className="text-xs text-[#475569]">
+                      Protect counter actions and customer jobs with a 4–32 character PIN (stored as a salted scrypt hash).
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        type="password"
+                        value={newPin}
+                        onChange={(e) => setNewPin(e.target.value)}
+                        placeholder={pinRequired ? 'New PIN (4–32 chars)' : 'Set Counter PIN (4–32 chars)'}
+                        className="flex-1 min-w-[180px] rounded-md border border-[#E2E8F0] bg-[#FFFFFF] px-2.5 py-1.5 text-xs font-mono text-[#0F172A] focus:outline-none focus:border-[#2563EB]"
+                      />
+                      <button
+                        type="button"
+                        disabled={savingPin || newPin.trim().length < 4}
+                        onClick={async () => {
+                          setSavingPin(true);
+                          setPinMsg(null);
+                          try {
+                            await onSaveCounterPin(newPin.trim());
+                            setNewPin('');
+                            setPinMsg('Counter PIN updated.');
+                          } catch (err) {
+                            setPinMsg(err instanceof Error ? err.message : 'Failed to update PIN');
+                          } finally {
+                            setSavingPin(false);
+                          }
+                        }}
+                        className="px-3 py-1.5 rounded-md bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold disabled:opacity-50"
+                      >
+                        {savingPin ? 'Saving...' : pinRequired ? 'Update PIN' : 'Enable PIN'}
+                      </button>
+                      {pinRequired && (
+                        <button
+                          type="button"
+                          disabled={savingPin}
+                          onClick={async () => {
+                            setSavingPin(true);
+                            setPinMsg(null);
+                            try {
+                              await onSaveCounterPin(null);
+                              setNewPin('');
+                              setPinMsg('Counter PIN disabled.');
+                            } catch (err) {
+                              setPinMsg(err instanceof Error ? err.message : 'Failed to disable PIN');
+                            } finally {
+                              setSavingPin(false);
+                            }
+                          }}
+                          className="px-3 py-1.5 rounded-md bg-[#FFFFFF] border border-[#FECACA] hover:bg-[#FEF2F2] text-[#DC2626] text-xs font-semibold disabled:opacity-50"
+                        >
+                          Disable PIN
+                        </button>
+                      )}
+                    </div>
+                    {pinMsg && (
+                      <p className="text-xs font-medium text-[#0F172A]">{pinMsg}</p>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          ) : (
+            <>
           {/* Today's Stats */}
           <div className="bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg p-3">
             <div className="flex items-center justify-between mb-2.5">
@@ -439,6 +731,8 @@ export const ShopDashboardModal: React.FC<ShopDashboardModalProps> = ({
               </button>
             </div>
           </form>
+            </>
+          )}
         </div>
       </div>
     </div>

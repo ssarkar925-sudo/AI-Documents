@@ -8,13 +8,17 @@ import {
   PrinterProfile,
   ProcessResponse,
   RenderSheetPayload,
+  SampleType,
   ShopPricing,
+  ShopSettings,
   ShopStats,
   SlotType,
 } from './types';
 import { createDefaultRecipe } from './presets';
 
 const PIN_STORAGE_KEY = 'docprint_shop_pin';
+let activeSessionToken = '';
+const activeJobTokens = new Map<string, string>();
 
 const API_BASE = (
   (import.meta as { env?: Record<string, string | undefined> }).env?.VITE_API_BASE_URL || ''
@@ -28,11 +32,20 @@ export function apiUrl(path: string): string {
   return API_BASE ? `${API_BASE}${normalized}` : normalized;
 }
 
-function apiMediaUrl(path: string): string {
+function apiMediaUrl(path: string, jobId?: string): string {
   const resolved = apiUrl(path);
+  const jobToken = jobId ? activeJobTokens.get(jobId) : '';
+  if (jobToken && !/[?&]token=/.test(resolved)) {
+    return `${resolved}${resolved.includes('?') ? '&' : '?'}token=${encodeURIComponent(jobToken)}`;
+  }
   const pin = API_BASE ? getApiShopPin() : '';
   if (!pin || /[?&]pin=/.test(resolved)) return resolved;
   return `${resolved}${resolved.includes('?') ? '&' : '?'}pin=${encodeURIComponent(pin)}`;
+}
+
+export function clearAuthSession(): void {
+  activeSessionToken = '';
+  setApiShopPin('');
 }
 
 export function getApiShopPin(): string {
@@ -61,11 +74,14 @@ export function setApiShopPin(pin: string): void {
 function apiFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
   const target = typeof input === 'string' ? apiUrl(input) : input;
   const pin = getApiShopPin();
-  if (!pin) {
+  if (!activeSessionToken && !pin) {
     return fetch(target, init);
   }
   const headers = new Headers(init.headers ?? {});
-  if (!headers.has('x-shop-pin')) {
+  if (activeSessionToken && !headers.has('x-shop-session')) {
+    headers.set('x-shop-session', activeSessionToken);
+  }
+  if (pin && !headers.has('x-shop-pin')) {
     headers.set('x-shop-pin', pin);
   }
   return fetch(target, { ...init, headers });
@@ -80,10 +96,11 @@ export function normalizeItem(jobId: string, raw: Record<string, unknown>): JobI
   const proxyUrl = apiMediaUrl(
     String(
       raw.proxyUrl ?? `/api/jobs/${encodeURIComponent(jobId)}/items/${encodeURIComponent(itemId)}/proxy`
-    )
+    ),
+    jobId
   );
   const processedProxyUrl = raw.processedProxyUrl
-    ? apiMediaUrl(String(raw.processedProxyUrl))
+    ? apiMediaUrl(String(raw.processedProxyUrl), jobId)
     : undefined;
   const rawNotes = raw.aiNotes;
   const aiNotes = Array.isArray(rawNotes)
@@ -147,7 +164,16 @@ export async function verifyShopPin(pin: string): Promise<boolean> {
     headers: { 'Content-Type': 'application/json', 'x-shop-pin': pin },
     body: JSON.stringify({ pin }),
   });
-  return res.ok;
+  if (res.status === 429) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(String(data.error || 'Too many failed PIN attempts. Wait 5 minutes.'));
+  }
+  if (!res.ok) return false;
+  const data = await res.json().catch(() => ({}));
+  if (typeof data.sessionToken === 'string' && data.sessionToken) {
+    activeSessionToken = data.sessionToken;
+  }
+  return true;
 }
 
 export async function createJob(): Promise<JobInfo> {
@@ -156,8 +182,14 @@ export async function createJob(): Promise<JobInfo> {
     throw new Error(`Failed to create job (${res.status})`);
   }
   const data = await res.json();
+  const jobId = String(data.jobId);
+  const jobToken = typeof data.jobToken === 'string' ? data.jobToken : undefined;
+  if (jobToken) {
+    activeJobTokens.set(jobId, jobToken);
+  }
   return {
-    jobId: String(data.jobId),
+    jobId,
+    jobToken,
     createdAt: String(data.createdAt ?? new Date().toISOString()),
     expiresAt: String(data.expiresAt ?? new Date(Date.now() + 30 * 60_000).toISOString()),
     ttlSeconds: Number(data.ttlSeconds ?? 1800),
@@ -179,8 +211,14 @@ export async function getJob(jobId: string): Promise<JobInfo> {
     throw new Error(`Failed to load job (${res.status})`);
   }
   const data = await res.json();
+  const resolvedId = String(data.jobId ?? jobId);
+  const jobToken = typeof data.jobToken === 'string' ? data.jobToken : undefined;
+  if (jobToken) {
+    activeJobTokens.set(resolvedId, jobToken);
+  }
   return {
-    jobId: String(data.jobId ?? jobId),
+    jobId: resolvedId,
+    jobToken,
     createdAt: String(data.createdAt ?? new Date().toISOString()),
     expiresAt: String(data.expiresAt ?? new Date(Date.now() + 30 * 60_000).toISOString()),
     ttlSeconds: Number(data.ttlSeconds ?? 1800),
@@ -420,8 +458,13 @@ export function subscribeJobEvents(
   if (typeof EventSource === 'undefined') {
     return () => {};
   }
+  const jobToken = activeJobTokens.get(jobId);
   const pin = getApiShopPin();
-  const qs = pin ? `?pin=${encodeURIComponent(pin)}` : '';
+  const qs = jobToken
+    ? `?token=${encodeURIComponent(jobToken)}`
+    : pin
+      ? `?pin=${encodeURIComponent(pin)}`
+      : '';
   const es = new EventSource(apiUrl(`/api/jobs/${encodeURIComponent(jobId)}/events${qs}`));
   const handler = () => {
     onUploadEvent();
@@ -559,7 +602,10 @@ export function getReceiptPdfUrl(
     preset: opts.preset,
     copies: String(opts.copies ?? 1),
   });
-  return apiMediaUrl(`/api/jobs/${encodeURIComponent(jobId)}/receipt.pdf?${qs.toString()}`);
+  return apiMediaUrl(
+    `/api/jobs/${encodeURIComponent(jobId)}/receipt.pdf?${qs.toString()}`,
+    jobId
+  );
 }
 
 export async function fetchReceiptBlob(
@@ -621,5 +667,70 @@ export async function scanWithWia(
     available: data.available !== false,
     reason: data.reason ? String(data.reason) : undefined,
     items: rawItems.map((it) => normalizeItem(jobId, it)),
+  };
+}
+
+export async function loadSampleFiles(
+  jobId: string,
+  sampleType: SampleType
+): Promise<JobItem[]> {
+  const res = await apiFetch(`/api/jobs/${encodeURIComponent(jobId)}/sample`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ sampleType }),
+  });
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(errText || `Sample load failed (${res.status})`);
+  }
+  const data = await res.json();
+  const rawItems: Record<string, unknown>[] = Array.isArray(data.uploaded)
+    ? data.uploaded
+    : Array.isArray(data.items)
+      ? data.items
+      : [];
+  return rawItems.map((it) => normalizeItem(jobId, it));
+}
+
+export async function fetchShopSettings(): Promise<ShopSettings> {
+  const res = await apiFetch('/api/shop/settings');
+  if (!res.ok) {
+    throw new Error(`Failed to fetch shop settings (${res.status})`);
+  }
+  const data = await res.json();
+  return data.settings ?? data;
+}
+
+export async function updateShopSettings(
+  patch: Partial<Omit<ShopSettings, 'pinSource'>>
+): Promise<ShopSettings> {
+  const res = await apiFetch('/api/shop/settings', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch),
+  });
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(errText || `Failed to save settings (${res.status})`);
+  }
+  const data = await res.json();
+  return data.settings ?? data;
+}
+
+export async function updateCounterPin(
+  pin: string | null
+): Promise<{ pinRequired: boolean; pinSource: 'env' | 'ui' | 'none' }> {
+  const res = await apiFetch('/api/shop/pin', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ pin }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(String(data.error || `Failed to update PIN (${res.status})`));
+  }
+  return {
+    pinRequired: Boolean(data.pinRequired),
+    pinSource: data.pinSource === 'env' || data.pinSource === 'ui' ? data.pinSource : 'none',
   };
 }

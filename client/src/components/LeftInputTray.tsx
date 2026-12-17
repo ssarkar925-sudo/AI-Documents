@@ -8,10 +8,11 @@ import {
   Plus,
   QrCode,
   Scissors,
+  Sparkles,
   UploadCloud,
   X,
 } from 'lucide-react';
-import { BaseMode, DpiStatus, JobItem, PaperSize, PassportSize, PresetId, SlotType } from '../types';
+import { BaseMode, DpiStatus, JobItem, PaperSize, PassportSize, PresetId, SampleType, SlotType } from '../types';
 import { estimateEffectiveDpi } from '../presets';
 
 interface LeftInputTrayProps {
@@ -28,6 +29,8 @@ interface LeftInputTrayProps {
   onDropFiles: (files: File[]) => void;
   onOpenFiles: () => void;
   onOpenQrModal: () => void;
+  onLoadSample?: (sampleType: SampleType) => void;
+  loadingSample?: boolean;
 }
 
 function DpiBadge({ dpi, status }: { dpi: number; status: DpiStatus }) {
@@ -69,6 +72,8 @@ export const LeftInputTray: React.FC<LeftInputTrayProps> = ({
   onDropFiles,
   onOpenFiles,
   onOpenQrModal,
+  onLoadSample,
+  loadingSample = false,
 }) => {
   const [dragOver, setDragOver] = useState(false);
 
@@ -141,17 +146,54 @@ export const LeftInputTray: React.FC<LeftInputTrayProps> = ({
       {/* File List or Empty Dropzone */}
       <div className="flex-1 overflow-y-auto p-2.5 space-y-2">
         {items.length === 0 ? (
-          <div
-            onClick={onOpenFiles}
-            className="h-56 rounded-lg border-2 border-dashed border-[#CBD5E1] hover:border-[#2563EB] bg-[#FFFFFF] p-4 flex flex-col items-center justify-center text-center cursor-pointer transition-colors"
-          >
-            <UploadCloud className="w-8 h-8 text-[#2563EB] mb-2" />
-            <p className="text-xs font-semibold text-[#0F172A]">
-              Drop customer files here
-            </p>
-            <p className="text-[11px] text-[#475569] mt-1 leading-relaxed">
-              Click to browse, press <kbd className="px-1 py-0.5 bg-[#F1F5F9] border border-[#E2E8F0] rounded text-[10px]">Ctrl+V</kbd> to paste, or press <kbd className="px-1 py-0.5 bg-[#F1F5F9] border border-[#E2E8F0] rounded text-[10px]">Q</kbd> for Phone QR.
-            </p>
+          <div className="space-y-2.5">
+            <div
+              onClick={onOpenFiles}
+              className="h-52 rounded-lg border-2 border-dashed border-[#CBD5E1] hover:border-[#2563EB] bg-[#FFFFFF] p-4 flex flex-col items-center justify-center text-center cursor-pointer transition-colors"
+            >
+              <UploadCloud className="w-8 h-8 text-[#2563EB] mb-2" />
+              <p className="text-xs font-semibold text-[#0F172A]">
+                Drop customer files here
+              </p>
+              <p className="text-[11px] text-[#475569] mt-1 leading-relaxed">
+                Click to browse, press <kbd className="px-1 py-0.5 bg-[#F1F5F9] border border-[#E2E8F0] rounded text-[10px]">Ctrl+V</kbd> to paste, or press <kbd className="px-1 py-0.5 bg-[#F1F5F9] border border-[#E2E8F0] rounded text-[10px]">Q</kbd> for Phone QR.
+              </p>
+            </div>
+
+            {onLoadSample && (
+              <div className="rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] p-2.5 space-y-1.5">
+                <div className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-[#475569]">
+                  <Sparkles className="w-3 h-3 text-[#2563EB]" />
+                  <span>Try 1-Click Sample</span>
+                </div>
+                <div className="grid grid-cols-1 gap-1">
+                  <button
+                    type="button"
+                    disabled={loadingSample}
+                    onClick={() => onLoadSample('document')}
+                    className="w-full text-left px-2 py-1.5 rounded border border-[#E2E8F0] bg-[#F8FAFC] hover:bg-[#EFF6FF] hover:border-[#BFDBFE] text-[11px] font-medium text-[#0F172A] disabled:opacity-50"
+                  >
+                    Sample Document (A4)
+                  </button>
+                  <button
+                    type="button"
+                    disabled={loadingSample}
+                    onClick={() => onLoadSample('id-pair')}
+                    className="w-full text-left px-2 py-1.5 rounded border border-[#E2E8F0] bg-[#F8FAFC] hover:bg-[#EFF6FF] hover:border-[#BFDBFE] text-[11px] font-medium text-[#0F172A] disabled:opacity-50"
+                  >
+                    Sample ID Card (Front + Back)
+                  </button>
+                  <button
+                    type="button"
+                    disabled={loadingSample}
+                    onClick={() => onLoadSample('passport')}
+                    className="w-full text-left px-2 py-1.5 rounded border border-[#E2E8F0] bg-[#F8FAFC] hover:bg-[#EFF6FF] hover:border-[#BFDBFE] text-[11px] font-medium text-[#0F172A] disabled:opacity-50"
+                  >
+                    Sample Passport Photo
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         ) : (
           items.map((item, idx) => {

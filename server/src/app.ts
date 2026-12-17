@@ -21,6 +21,7 @@ import {
   renderSheetOutput,
 } from './sheetEngine.js';
 import { ShopStore } from './shopStore.js';
+import { generateSampleFiles } from './sampleGenerator.js';
 import {
   HttpError,
   PortalExportSchema,
@@ -28,7 +29,9 @@ import {
   PrinterProfileSchema,
   ProcessRequestSchema,
   RenderSheetRequestSchema,
+  SampleTypeSchema,
   ShopPricingPatchSchema,
+  ShopSettingsPatchSchema,
 } from './types.js';
 
 const execFileAsync = promisify(execFile);
@@ -220,61 +223,121 @@ export function createApp(options: CreateAppOptions = {}) {
     const aiProvider = configuredProviders[0] ?? 'cloud-cv-worker';
     await shopStore.getStats();
     const persistenceStatus = shopStore.getPersistenceStatus();
+    const pinRequired = await shopStore.isPinRequired();
     res.json({
       ok: true,
       service: 'docprint-studio-server',
-      version: '1.0.0',
+      version: '2.1.0',
       aiProvider,
       configuredProviders,
       ttlSeconds: jobManager.ttlSeconds,
-      pinRequired: Boolean(process.env.SHOP_PIN?.trim()),
+      pinRequired,
+      pinSource: shopStore.getPinSource(),
       ...persistenceStatus,
     });
   });
 
-  // Verify optional Shop PIN
-  app.post('/api/auth/verify-pin', (req: Request, res: Response) => {
-    const configuredPin = process.env.SHOP_PIN?.trim() || '';
-    if (!configuredPin) {
-      res.json({ ok: true, pinRequired: false });
-      return;
-    }
-    const provided = typeof req.body?.pin === 'string' ? req.body.pin.trim() : '';
-    if (provided === configuredPin) {
-      res.cookie('docprint_pin', configuredPin, {
-        httpOnly: true,
-        sameSite: 'lax',
-        path: '/api',
+  const pinAttempts = new Map<string, { count: number; resetAt: number }>();
+  const getSessionSigningKey = () =>
+    process.env.SESSION_SECRET?.trim() ||
+    crypto
+      .createHash('sha256')
+      .update(`docprint:${process.env.SHOP_PIN || process.env.BLOB_READ_WRITE_TOKEN || 'local-dev'}`)
+      .digest('hex');
+
+  const signSessionToken = (expiresAt: number): string => {
+    const payload = String(expiresAt);
+    const sig = crypto.createHmac('sha256', getSessionSigningKey()).update(payload).digest('hex');
+    return `${payload}.${sig}`;
+  };
+
+  const verifySessionToken = (token: string): boolean => {
+    const parts = token.split('.');
+    if (parts.length !== 2) return false;
+    const [payload, sig] = parts;
+    const exp = Number(payload);
+    if (!Number.isFinite(exp) || Date.now() > exp) return false;
+    const expected = crypto.createHmac('sha256', getSessionSigningKey()).update(payload).digest('hex');
+    const a = Buffer.from(sig);
+    const b = Buffer.from(expected);
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  };
+
+  // Verify optional Shop PIN (rate-limited, signed session token)
+  app.post('/api/auth/verify-pin', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const pinRequired = await shopStore.isPinRequired();
+      if (!pinRequired) {
+        res.json({ ok: true, pinRequired: false });
+        return;
+      }
+
+      const ip = req.ip || 'unknown';
+      const now = Date.now();
+      const attempt = pinAttempts.get(ip);
+      if (attempt && now < attempt.resetAt && attempt.count >= 10) {
+        res.status(429).json({ ok: false, error: 'Too many failed PIN attempts. Wait 5 minutes.' });
+        return;
+      }
+
+      const provided = typeof req.body?.pin === 'string' ? req.body.pin.trim() : '';
+      const valid = await shopStore.verifyCounterPin(provided);
+      if (valid) {
+        pinAttempts.delete(ip);
+        const sessionToken = signSessionToken(now + 12 * 60 * 60 * 1000);
+        res.cookie('docprint_session', sessionToken, {
+          httpOnly: true,
+          sameSite: 'lax',
+          path: '/api',
+        });
+        res.json({ ok: true, pinRequired: true, sessionToken });
+        return;
+      }
+
+      const nextCount = attempt && now < attempt.resetAt ? attempt.count + 1 : 1;
+      pinAttempts.set(ip, {
+        count: nextCount,
+        resetAt: attempt && now < attempt.resetAt ? attempt.resetAt : now + 5 * 60 * 1000,
       });
-      res.json({ ok: true, pinRequired: true });
-      return;
+      res.status(401).json({ ok: false, error: 'Invalid Shop PIN' });
+    } catch (err) {
+      next(err);
     }
-    res.status(401).json({ ok: false, error: 'Invalid Shop PIN' });
   });
 
   // Optional SHOP_PIN protection for counter & shop endpoints
   const requireShopPin = async (req: Request, res: Response, next: NextFunction) => {
-    const configuredPin = process.env.SHOP_PIN?.trim() || '';
-    if (!configuredPin) {
+    const pinRequired = await shopStore.isPinRequired();
+    if (!pinRequired) {
       next();
       return;
     }
 
-    const fullPath = `${req.baseUrl}${req.path}`;
+    const sessionToken =
+      req.get('x-shop-session')?.trim() ||
+      getCookieValue(req.headers.cookie, 'docprint_session') ||
+      '';
+    if (sessionToken && verifySessionToken(sessionToken)) {
+      next();
+      return;
+    }
+
     const providedPin =
       req.get('x-shop-pin')?.trim() ||
       (typeof req.query.pin === 'string' ? req.query.pin.trim() : '') ||
       getCookieValue(req.headers.cookie, 'docprint_pin') ||
       '';
-    if (providedPin === configuredPin) {
+    if (providedPin && (await shopStore.verifyCounterPin(providedPin))) {
       next();
       return;
     }
 
-    // Allow mobile QR endpoints without shop PIN when a valid non-empty job token is supplied
-    const jobTokenMatch = /^\/api\/jobs\/([^/]+)\/(upload|events|items\/[^/]+\/(proxy|processed))\/?$/.exec(
-      fullPath,
-    );
+    // Allow mobile QR & preview endpoints without shop PIN when a valid non-empty job token is supplied
+    const fullPath = `${req.baseUrl}${req.path}`;
+    const jobTokenMatch =
+      /^\/api\/jobs\/([^/]+)\/(upload|events|receipt\.pdf|items\/[^/]+\/(proxy|processed))\/?$/.exec(
+        fullPath,
+      );
     if (jobTokenMatch) {
       const jobId = decodeURIComponent(jobTokenMatch[1]);
       const token =
@@ -320,6 +383,8 @@ export function createApp(options: CreateAppOptions = {}) {
         }
       }
 
+      const currentSettings = await shopStore.getSettings();
+      jobManager.setDefaultTtlSeconds(currentSettings.jobTtlSeconds);
       const job = await jobManager.createJob(baseUrl);
       res.status(201).json(job);
     } catch (err) {
@@ -492,6 +557,37 @@ export function createApp(options: CreateAppOptions = {}) {
       }
     },
   );
+
+  // Load built-in synthetic sample document / ID pair / passport into job
+  app.post('/api/jobs/:jobId/sample', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const jobId = param(req.params.jobId);
+      const job = await jobManager.ensureJob(jobId);
+      if (!job) {
+        res.status(404).json({ error: 'Job not found or expired' });
+        return;
+      }
+      const parsed = SampleTypeSchema.safeParse(req.body?.sampleType);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid sampleType; expected document, id-pair, or passport' });
+        return;
+      }
+      const sampleFiles = await generateSampleFiles(parsed.data);
+      const addedItems = [];
+      for (const sample of sampleFiles) {
+        const item = await jobManager.addFileToJob(jobId, sample);
+        addedItems.push(jobManager.toPublicItem(item));
+      }
+      const updatedJob = await jobManager.ensurePublicJob(jobId);
+      res.status(201).json({
+        jobId,
+        uploaded: addedItems,
+        items: updatedJob?.items ?? addedItems,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
 
   // Update item slot (front | back | null)
   app.patch('/api/jobs/:jobId/items/:itemId', async (req: Request, res: Response, next: NextFunction) => {
@@ -838,6 +934,48 @@ export function createApp(options: CreateAppOptions = {}) {
     }
   });
 
+  app.get('/api/shop/settings', async (_req: Request, res: Response, next: NextFunction) => {
+    try {
+      const settings = await shopStore.getSettings();
+      res.json({ settings });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.put('/api/shop/settings', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const parsed = ShopSettingsPatchSchema.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid shop settings', details: parsed.error.flatten() });
+        return;
+      }
+      const settings = await shopStore.updateSettings(parsed.data);
+      jobManager.setDefaultTtlSeconds(settings.jobTtlSeconds);
+      res.json({ settings });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.put('/api/shop/pin', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      if (process.env.SHOP_PIN?.trim()) {
+        res.status(400).json({ error: 'Counter PIN is locked by environment SHOP_PIN' });
+        return;
+      }
+      const rawPin = typeof req.body?.pin === 'string' ? req.body.pin.trim() : '';
+      if (rawPin && (rawPin.length < 4 || rawPin.length > 24)) {
+        res.status(400).json({ error: 'Counter PIN must be 4-24 characters (or empty to disable)' });
+        return;
+      }
+      const result = await shopStore.setCounterPin(rawPin || null);
+      res.json({ ok: true, pinRequired: result.pinSource !== 'none', pinSource: result.pinSource });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   // Silent Windows Print Bridge (no browser print-margin dialog)
   app.post('/api/shop/print-silent', async (req: Request, res: Response, next: NextFunction) => {
     try {
@@ -1031,13 +1169,14 @@ export function createApp(options: CreateAppOptions = {}) {
         ? Math.max(1, Math.min(20, Math.round(rawCopies)))
         : 1;
 
-      const pricing = await shopStore.getPricing();
+      const [pricing, settings] = await Promise.all([shopStore.getPricing(), shopStore.getSettings()]);
       const pdfBuf = await generateThermalReceiptPdf({
         jobId,
         widthMm,
         preset: parsedPreset.data,
         copies,
         pricing,
+        settings,
       });
 
       res.setHeader('Cache-Control', 'no-store');

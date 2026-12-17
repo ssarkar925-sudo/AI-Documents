@@ -367,5 +367,45 @@ describe('DocPrint Studio REST API Integration', () => {
     expect(r58Buf.subarray(0, 5).toString('ascii')).toBe('%PDF-');
     const pdf58 = await PDFDocument.load(r58Buf);
     expect(pdf58.getPage(0).getWidth()).toBeCloseTo((58 / 25.4) * 72, 1);
+
+    // 7. Shop settings, UI Counter PIN session auth, and 1-click sample loader
+    const settingsRes = await request(app)
+      .put('/api/shop/settings')
+      .send({
+        shopName: 'Kiran Digital Seva',
+        receiptSubtitle: 'Fast Print Counter',
+        receiptFooter: 'Auto-wiped safely',
+        receiptWidthMm: 58,
+        jobTtlSeconds: 900,
+      })
+      .expect(200);
+    expect(settingsRes.body.settings.shopName).toBe('Kiran Digital Seva');
+    expect(settingsRes.body.settings.jobTtlSeconds).toBe(900);
+
+    const sampleRes = await request(app)
+      .post(`/api/jobs/${jobId}/sample`)
+      .send({ sampleType: 'id-pair' })
+      .expect(201);
+    expect(sampleRes.body.uploaded).toHaveLength(2);
+    expect(sampleRes.body.uploaded[0].slot).toBe('front');
+    expect(sampleRes.body.uploaded[1].slot).toBe('back');
+
+    // UI Counter PIN -> verify returns sessionToken -> clear PIN
+    await request(app).put('/api/shop/pin').send({ pin: '5678' }).expect(200);
+    const verifyUi = await request(app)
+      .post('/api/auth/verify-pin')
+      .send({ pin: '5678' })
+      .expect(200);
+    expect(typeof verifyUi.body.sessionToken).toBe('string');
+    await request(app).get('/api/shop/settings').expect(401);
+    await request(app)
+      .get('/api/shop/settings')
+      .set('x-shop-session', verifyUi.body.sessionToken)
+      .expect(200);
+    await request(app)
+      .put('/api/shop/pin')
+      .set('x-shop-session', verifyUi.body.sessionToken)
+      .send({ pin: null })
+      .expect(200);
   });
 });

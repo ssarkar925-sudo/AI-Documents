@@ -169,6 +169,21 @@ export interface ShopStats {
   supabaseConnected?: boolean;
 }
 
+export const ShopSettingsSchema = z.object({
+  shopName: z.string().trim().min(1).max(60).default('DocPrint Studio'),
+  receiptSubtitle: z.string().trim().min(1).max(80).default('PRINT & DOCUMENT COUNTER'),
+  receiptFooter: z.string().trim().min(1).max(80).default('Customer files auto-wiped'),
+  receiptWidthMm: z.union([z.literal(58), z.literal(80)]).default(80),
+  jobTtlSeconds: z.number().int().min(300).max(7200).default(1800),
+});
+export const ShopSettingsPatchSchema = ShopSettingsSchema.partial();
+export type ShopSettings = z.infer<typeof ShopSettingsSchema> & {
+  pinSource?: 'env' | 'ui' | 'none';
+};
+
+export const SampleTypeSchema = z.enum(['document', 'id-pair', 'passport']);
+export type SampleType = z.infer<typeof SampleTypeSchema>;
+
 export type DpiStatus = 'ok' | 'warn' | 'low';
 
 export interface JobItem {

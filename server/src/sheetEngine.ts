@@ -9,6 +9,7 @@ import {
   type PresetId,
   type RenderSheetRequestInput,
   type ShopPricing,
+  type ShopSettings,
 } from './types.js';
 
 export const MM_PER_INCH = 25.4;
@@ -1353,6 +1354,7 @@ export async function generateThermalReceiptPdf(opts: {
   preset: PresetId;
   copies: number;
   pricing: ShopPricing;
+  settings?: Partial<ShopSettings>;
 }): Promise<Buffer> {
   const widthMm = opts.widthMm === 58 ? 58 : 80;
   const heightMm = 110;
@@ -1428,8 +1430,12 @@ export async function generateThermalReceiptPdf(opts: {
   const titleSize = widthMm === 58 ? 11 : 12.5;
   const bodySize = widthMm === 58 ? 7.5 : 8.5;
 
-  drawCentered('DocPrint Studio', titleSize, bold, ink);
-  drawCentered('PRINT & DOCUMENT COUNTER', bodySize - 1, font, muted);
+  const shopName = (opts.settings?.shopName || 'DocPrint Studio').replace(/[^\x20-\x7E]/g, '').trim() || 'DocPrint Studio';
+  const subtitle = (opts.settings?.receiptSubtitle || 'PRINT & DOCUMENT COUNTER').replace(/[^\x20-\x7E]/g, '').trim() || 'PRINT & DOCUMENT COUNTER';
+  const footer = (opts.settings?.receiptFooter || 'Customer files auto-wiped').replace(/[^\x20-\x7E]/g, '').trim() || 'Customer files auto-wiped';
+
+  drawCentered(shopName, titleSize, bold, ink);
+  drawCentered(subtitle, bodySize - 1, font, muted);
   drawRule();
 
   const now = new Date();
@@ -1457,7 +1463,7 @@ export async function generateThermalReceiptPdf(opts: {
   drawRow('TOTAL', `${currency} ${total.toFixed(2)}`, bodySize + 2, bold, ink);
   drawRule();
 
-  drawCentered('Customer files auto-wiped', bodySize, font, muted);
+  drawCentered(footer, bodySize, font, muted);
   drawCentered('Thank you for visiting!', bodySize - 0.5, font, muted);
 
   const bytes = await pdfDoc.save();

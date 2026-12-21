@@ -196,6 +196,7 @@ export class ShopStore {
   };
   private completedJobIdsToday = new Set<string>();
   private loaded = false;
+  private lastSyncedAt = 0;
   private supabaseConnected = false;
 
   constructor(configPathOrOptions: string | ShopStoreOptions = DEFAULT_SHOP_CONFIG_PATH) {
@@ -275,43 +276,43 @@ export class ShopStore {
     };
   }
 
-  private async ensureLoaded(): Promise<void> {
-    if (this.loaded) {
-      this.rolloverIfNewDay();
-      return;
-    }
-    try {
-      const raw = await fs.readFile(this.configPath, 'utf8');
-      const parsed = JSON.parse(raw) as Partial<PersistedShopConfig>;
-      if (Array.isArray(parsed.profiles) && parsed.profiles.length > 0) {
-        this.profiles = parsed.profiles;
+  private async ensureLoaded(force = false): Promise<void> {
+    if (!this.loaded) {
+      try {
+        const raw = await fs.readFile(this.configPath, 'utf8');
+        const parsed = JSON.parse(raw) as Partial<PersistedShopConfig>;
+        if (Array.isArray(parsed.profiles) && parsed.profiles.length > 0) {
+          this.profiles = parsed.profiles;
+        }
+        if (parsed.pricing && typeof parsed.pricing === 'object') {
+          this.pricing = normalizePricing(parsed.pricing);
+        }
+        if (parsed.settings && typeof parsed.settings === 'object') {
+          this.settings = { ...DEFAULT_SHOP_SETTINGS, ...parsed.settings };
+        }
+        if (typeof parsed.pinHash === 'string' && parsed.pinHash.includes(':')) {
+          this.pinHash = parsed.pinHash;
+        }
+        if (Array.isArray(parsed.orders)) {
+          this.orders = parsed.orders.map((o) => normalizeOrder(o as RawPrintOrder));
+        }
+        if (parsed.stats && typeof parsed.stats.date === 'string') {
+          this.stats = {
+            date: parsed.stats.date,
+            sheetsPrintedToday: Number(parsed.stats.sheetsPrintedToday) || 0,
+            jobsCompletedToday: Number(parsed.stats.jobsCompletedToday) || 0,
+            revenueToday: Number(parsed.stats.revenueToday) || 0,
+          };
+        }
+      } catch {
+        // First run or missing file — keep defaults
       }
-      if (parsed.pricing && typeof parsed.pricing === 'object') {
-        this.pricing = normalizePricing(parsed.pricing);
-      }
-      if (parsed.settings && typeof parsed.settings === 'object') {
-        this.settings = { ...DEFAULT_SHOP_SETTINGS, ...parsed.settings };
-      }
-      if (typeof parsed.pinHash === 'string' && parsed.pinHash.includes(':')) {
-        this.pinHash = parsed.pinHash;
-      }
-      if (Array.isArray(parsed.orders)) {
-        this.orders = parsed.orders.map((o) => normalizeOrder(o as RawPrintOrder));
-      }
-      if (parsed.stats && typeof parsed.stats.date === 'string') {
-        this.stats = {
-          date: parsed.stats.date,
-          sheetsPrintedToday: Number(parsed.stats.sheetsPrintedToday) || 0,
-          jobsCompletedToday: Number(parsed.stats.jobsCompletedToday) || 0,
-          revenueToday: Number(parsed.stats.revenueToday) || 0,
-        };
-      }
-    } catch {
-      // First run or missing file — keep defaults
     }
 
     const cfg = this.getSupabaseConfig();
-    if (cfg) {
+    const shouldSyncRemote =
+      Boolean(cfg) && (force || !this.loaded || Date.now() - this.lastSyncedAt > 2_000);
+    if (cfg && shouldSyncRemote) {
       const remote = await this.callSupabaseRpc<SupabaseShopStatePayload>('get_shop_state', {
         p_shop_id: cfg.shopId,
         p_stat_date: getTodayIso(),
@@ -336,6 +337,7 @@ export class ShopStore {
             revenueToday: Number(remote.stats.revenueToday) || 0,
           };
         }
+        this.lastSyncedAt = Date.now();
         await this.saveLocal();
       }
     }
@@ -407,7 +409,7 @@ export class ShopStore {
 
   async isPinRequired(): Promise<boolean> {
     if (process.env.SHOP_PIN?.trim()) return true;
-    await this.ensureLoaded();
+    await this.ensureLoaded(true);
     return Boolean(this.pinHash);
   }
 
@@ -415,6 +417,7 @@ export class ShopStore {
     await this.ensureLoaded();
     const trimmed = typeof pin === 'string' ? pin.trim() : '';
     this.pinHash = trimmed ? hashPin(trimmed) : null;
+    this.lastSyncedAt = Date.now();
     await this.saveLocal();
     const cfg = this.getSupabaseConfig();
     if (cfg) {
@@ -434,7 +437,7 @@ export class ShopStore {
       const b = Buffer.from(clean);
       return a.length === b.length && crypto.timingSafeEqual(a, b);
     }
-    await this.ensureLoaded();
+    await this.ensureLoaded(true);
     if (!this.pinHash) return true;
     if (!clean) return false;
     return verifyPinHash(clean, this.pinHash);

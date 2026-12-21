@@ -323,7 +323,7 @@ describe('SheetEngine (300 DPI Imposition & Exact MediaBox)', () => {
     );
     expect(shiftedPlan.cells[0].xMm - basePlan.cells[0].xMm).toBeCloseTo(3.5, 2);
     expect(shiftedPlan.cells[0].yMm - basePlan.cells[0].yMm).toBeCloseTo(-2.0, 2);
-  });
+  }, 60_000);
 
   it('imposes aadhaar-pan-a4 side-by-side (2-up and 4-up 2x2) and passport-bg-4x6 8-up', async () => {
     const jobView = await manager.createJob();

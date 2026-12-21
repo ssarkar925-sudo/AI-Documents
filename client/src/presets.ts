@@ -1,5 +1,6 @@
 import {
   BaseMode,
+  CollageTemplate,
   DpiStatus,
   PaperSize,
   PassportSize,
@@ -7,6 +8,7 @@ import {
   Point,
   PresetId,
   SheetConfig,
+  ShopPricing,
 } from './types';
 
 export interface PresetDefinition {
@@ -83,12 +85,36 @@ export const PRESET_CATALOG: PresetDefinition[] = [
     baseMode: 'photo',
   },
   {
+    id: 'collage',
+    label: 'Photo Collage Sheet',
+    shortLabel: 'Collage',
+    description: '2/3/4/6/9-up grids, photo strip & Polaroid sheet layouts',
+    baseMode: 'photo',
+  },
+  {
     id: 'custom',
     label: 'Custom Crop & Print',
     shortLabel: 'Custom',
     description: 'Manual crop, N-up grid, margins & paper size',
     baseMode: 'photo',
   },
+];
+
+export interface CollageTemplateMeta {
+  id: CollageTemplate;
+  label: string;
+  cellCount: number;
+  desc: string;
+}
+
+export const COLLAGE_TEMPLATES: CollageTemplateMeta[] = [
+  { id: '2-up', label: '2-Up', cellCount: 2, desc: 'Two balanced photos' },
+  { id: '3-hero', label: '3-Hero', cellCount: 3, desc: '1 large hero + 2 side' },
+  { id: '4-grid', label: '4-Grid', cellCount: 4, desc: 'Classic 2×2 photo grid' },
+  { id: '6-grid', label: '6-Grid', cellCount: 6, desc: '2×3 compact memory grid' },
+  { id: '9-grid', label: '9-Grid', cellCount: 9, desc: '3×3 square collage' },
+  { id: 'strip-4', label: 'Strip 4', cellCount: 4, desc: '4-frame photobooth strip' },
+  { id: 'polaroid-4', label: 'Polaroid', cellCount: 4, desc: '4 framed instant prints' },
 ];
 
 export const DEFAULT_QUAD: [Point, Point, Point, Point] = [
@@ -329,6 +355,40 @@ export function getPresetConfig(
         },
       };
 
+    case 'collage':
+      return {
+        mode: 'photo',
+        recipePatch: {
+          mode: 'photo',
+          docMode: 'color-preserve',
+          deshadow: 0,
+          sharpen: 18,
+          saturation: 8,
+          contrast: 6,
+          exposure: 4,
+          aiEnhance: true,
+          aiBgReplace: 'none',
+        },
+        sheet: {
+          paper: '4x6',
+          copies: 1,
+          passportSize,
+          pageLayout: 'auto',
+          marginMm: 4,
+          bleedMm: 0,
+          cutMarks: false,
+          borderless: false,
+          fitMode: 'fill',
+          collage: {
+            template: '4-grid',
+            orientation: 'portrait',
+            gapMm: 3,
+            bgColor: '#FFFFFF',
+            fitMode: 'fill',
+          },
+        },
+      };
+
     case 'custom':
     default:
       return {
@@ -402,4 +462,35 @@ export function estimateEffectiveDpi(
 
 export function getPassportAspectRatio(passportSize: PassportSize): number {
   return passportSize === '2x2in' ? 1 : 35 / 45;
+}
+
+export function estimateOrderPrice(
+  pricing: ShopPricing,
+  preset: PresetId,
+  itemCount: number,
+  copies: number
+): number {
+  const safeItems = Math.max(1, itemCount || 1);
+  const safeCopies = Math.max(1, copies || 1);
+  switch (preset) {
+    case 'doc-clean-a4':
+      return Math.round(pricing.docClean * safeItems * safeCopies);
+    case 'doc-color-a4':
+      return Math.round(pricing.docColor * safeItems * safeCopies);
+    case 'id-fb-a4':
+    case 'id-fb-4x6':
+      return Math.round(pricing.idCard * Math.max(1, Math.ceil(safeItems / 2)));
+    case 'aadhaar-pan-a4':
+      return Math.round(pricing.aadhaarPan * Math.max(1, Math.ceil(safeItems / 4)));
+    case 'passport-8up-4x6':
+    case 'passport-bg-4x6':
+      return Math.round(pricing.passport8up);
+    case 'photo-4x6':
+      return Math.round(pricing.photo4x6 * safeCopies);
+    case 'collage':
+      return Math.round((pricing.collage ?? 40) * safeCopies);
+    case 'custom':
+    default:
+      return Math.round(pricing.docColor * safeItems * safeCopies);
+  }
 }

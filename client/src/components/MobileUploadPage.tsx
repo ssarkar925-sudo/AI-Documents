@@ -1,38 +1,398 @@
-import React, { useRef, useState } from 'react';
-import { Camera, CheckCircle2, FileUp, Loader2, Printer, ShieldCheck } from 'lucide-react';
-import { uploadFiles } from '../api';
-import { SlotType } from '../types';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  ArrowLeftRight,
+  ArrowRight,
+  Camera,
+  CheckCircle2,
+  CreditCard,
+  FileText,
+  FileUp,
+  Image as ImageIcon,
+  LayoutGrid,
+  Loader2,
+  Pencil,
+  Printer,
+  RefreshCw,
+  RotateCw,
+  Scissors,
+  Send,
+  ShieldCheck,
+  Sparkles,
+  Trash2,
+  UserSquare2,
+  X,
+} from 'lucide-react';
+import {
+  apiUrl,
+  fetchPublicShopInfo,
+  getJob,
+  processJobItems,
+  registerJobToken,
+  removeJobItem,
+  startPublicOrder,
+  submitCustomerOrder,
+  uploadFiles,
+} from '../api';
+import { COLLAGE_TEMPLATES, estimateOrderPrice, getPresetConfig } from '../presets';
+import type {
+  CollageOptions,
+  CollageTemplate,
+  JobItem,
+  PaperSize,
+  PipelineRecipe,
+  PresetId,
+  PrintOrder,
+  ShopPricing,
+  SlotType,
+} from '../types';
+import { CollagePreviewGrid } from './CollagePreviewGrid';
+import { MobileCropEditor } from './MobileCropEditor';
 
-interface MobileUploadPageProps {
-  jobId: string;
+export interface MobileUploadPageProps {
+  jobId?: string;
   token?: string;
+  mode?: 'standee' | 'job' | 'upload';
 }
 
-export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({ jobId, token }) => {
+type WizardStep = 1 | 2 | 3 | 4;
+
+interface StoredOrderSession {
+  jobId: string;
+  jobToken: string;
+  expiresAt: string;
+}
+
+const SESSION_STORAGE_KEY = 'docprint_public_order_v1';
+
+const DEFAULT_PRICING: ShopPricing = {
+  currency: '₹',
+  docClean: 5,
+  docColor: 15,
+  idCard: 20,
+  aadhaarPan: 25,
+  passport8up: 50,
+  photo4x6: 30,
+  collage: 40,
+  portalExport: 20,
+};
+
+const DEFAULT_COLLAGE: CollageOptions = {
+  template: '4-grid',
+  orientation: 'portrait',
+  gapMm: 3,
+  bgColor: '#FFFFFF',
+  fitMode: 'fill',
+};
+
+const CUSTOMER_PRESETS: Array<{
+  id: PresetId;
+  label: string;
+  shortDesc: string;
+  icon: 'doc' | 'doc-color' | 'id' | 'aadhaar' | 'passport' | 'photo' | 'collage';
+}> = [
+  { id: 'doc-clean-a4', label: 'Doc Clean A4', shortDesc: 'Sharp B&W / gray', icon: 'doc' },
+  { id: 'doc-color-a4', label: 'Doc Color A4', shortDesc: 'Stamps & color ink', icon: 'doc-color' },
+  { id: 'id-fb-a4', label: 'ID Front+Back', shortDesc: '1:1 card size', icon: 'id' },
+  { id: 'aadhaar-pan-a4', label: 'Aadhaar+PAN', shortDesc: 'Combined A4 sheet', icon: 'aadhaar' },
+  { id: 'passport-8up-4x6', label: 'Passport 8-up', shortDesc: '8 studio prints', icon: 'passport' },
+  { id: 'photo-4x6', label: 'Photo 4×6', shortDesc: 'Glossy enhance', icon: 'photo' },
+  { id: 'collage', label: 'Photo Collage', shortDesc: '7 grid & Polaroid', icon: 'collage' },
+];
+
+const PAPER_OPTIONS: Array<{ id: PaperSize; label: string }> = [
+  { id: 'A4', label: 'A4' },
+  { id: '4x6', label: '4×6"' },
+  { id: '5x7', label: '5×7"' },
+  { id: 'Letter', label: 'Letter' },
+];
+
+const COPY_OPTIONS = [1, 2, 4, 6, 8] as const;
+
+const BG_SWATCHES: Array<{ value: CollageOptions['bgColor']; label: string }> = [
+  { value: '#FFFFFF', label: 'White' },
+  { value: '#FDF8F0', label: 'Cream' },
+  { value: '#F1F5F9', label: 'Gray' },
+];
+
+const GAP_OPTIONS = [0, 2, 3, 5, 8] as const;
+
+function readStoredSession(): StoredOrderSession | null {
+  try {
+    const raw = sessionStorage.getItem(SESSION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredOrderSession>;
+    if (!parsed.jobId || !parsed.jobToken || !parsed.expiresAt) return null;
+    if (Date.parse(parsed.expiresAt) <= Date.now() + 30_000) return null;
+    return {
+      jobId: parsed.jobId,
+      jobToken: parsed.jobToken,
+      expiresAt: parsed.expiresAt,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function saveStoredSession(session: StoredOrderSession | null): void {
+  try {
+    if (!session) {
+      sessionStorage.removeItem(SESSION_STORAGE_KEY);
+      return;
+    }
+    sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(session));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function currencySymbol(currency?: string): string {
+  if (!currency || currency.toUpperCase() === 'INR') return '₹';
+  if (currency.toUpperCase() === 'USD') return '$';
+  if (currency.toUpperCase() === 'EUR') return '€';
+  if (currency.toUpperCase() === 'GBP') return '£';
+  return currency;
+}
+
+function isPdfItem(item: JobItem): boolean {
+  return (
+    item.mimeType?.toLowerCase().includes('pdf') ||
+    item.filename.toLowerCase().endsWith('.pdf')
+  );
+}
+
+function buildAuthedMediaUrl(rawUrl: string, token?: string, cacheBust?: number): string {
+  let url = apiUrl(rawUrl);
+  if (token && !/[?&]token=/.test(url)) {
+    url += `${url.includes('?') ? '&' : '?'}token=${encodeURIComponent(token)}`;
+  }
+  if (cacheBust) {
+    url += `${url.includes('?') ? '&' : '?'}v=${cacheBust}`;
+  }
+  return url;
+}
+
+function renderPresetIcon(icon: (typeof CUSTOMER_PRESETS)[number]['icon'], active: boolean) {
+  const cls = `w-4 h-4 ${active ? 'text-[#2563EB]' : 'text-[#475569]'}`;
+  switch (icon) {
+    case 'doc':
+      return <FileText className={cls} />;
+    case 'doc-color':
+      return <Sparkles className={cls} />;
+    case 'id':
+    case 'aadhaar':
+      return <CreditCard className={cls} />;
+    case 'passport':
+      return <UserSquare2 className={cls} />;
+    case 'photo':
+      return <ImageIcon className={cls} />;
+    case 'collage':
+      return <LayoutGrid className={cls} />;
+  }
+}
+
+export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
+  jobId: propJobId,
+  token: propToken,
+  mode,
+}) => {
+  const isStandee = mode === 'standee' || !propJobId;
+
+  const [activeJobId, setActiveJobId] = useState<string>(propJobId || '');
+  const [activeJobToken, setActiveJobToken] = useState<string>(propToken || '');
+  const [shopName, setShopName] = useState<string>('DocPrint Studio');
+  const [pricing, setPricing] = useState<ShopPricing>(DEFAULT_PRICING);
+  const [ttlMinutes, setTtlMinutes] = useState<number>(30);
+
+  const [initializing, setInitializing] = useState<boolean>(true);
+  const [initError, setInitError] = useState<string | null>(null);
+
+  const [step, setStep] = useState<WizardStep>(1);
   const [slot, setSlot] = useState<SlotType | ''>('');
-  const [uploading, setUploading] = useState(false);
+  const [items, setItems] = useState<JobItem[]>([]);
+  const [uploading, setUploading] = useState<boolean>(false);
+  const [busyItemId, setBusyItemId] = useState<string | null>(null);
+  const [editingItemId, setEditingItemId] = useState<string | null>(null);
+  const [editorBusy, setEditorBusy] = useState<boolean>(false);
+  const [editorError, setEditorError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [uploadedNames, setUploadedNames] = useState<string[]>([]);
+
+  // Step 3 layout & order config
+  const [preset, setPreset] = useState<PresetId>('doc-clean-a4');
+  const [paper, setPaper] = useState<PaperSize>('A4');
+  const [copies, setCopies] = useState<number>(1);
+  const [cutMarks, setCutMarks] = useState<boolean>(false);
+  const [borderless, setBorderless] = useState<boolean>(false);
+  const [marginMm, setMarginMm] = useState<number>(5);
+  const [sheetFitMode, setSheetFitMode] = useState<'fit' | 'fill'>('fit');
+  const [collage, setCollage] = useState<CollageOptions>(DEFAULT_COLLAGE);
+  const [customerName, setCustomerName] = useState<string>('');
+  const [note, setNote] = useState<string>('');
+
+  // Step 4 submission
+  const [submitting, setSubmitting] = useState<boolean>(false);
+  const [submittedOrder, setSubmittedOrder] = useState<PrintOrder | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
 
+  const resetLocalOrderState = () => {
+    setItems([]);
+    setStep(1);
+    setSlot('');
+    setEditingItemId(null);
+    setEditorError(null);
+    setError(null);
+    setSubmittedOrder(null);
+    setCustomerName('');
+    setNote('');
+    setPreset('doc-clean-a4');
+    setPaper('A4');
+    setCopies(1);
+    setCutMarks(false);
+    setBorderless(false);
+    setMarginMm(5);
+    setSheetFitMode('fit');
+    setCollage(DEFAULT_COLLAGE);
+  };
+
+  const startFreshStandeeOrder = useCallback(async () => {
+    setInitializing(true);
+    setInitError(null);
+    saveStoredSession(null);
+    resetLocalOrderState();
+    try {
+      const started = await startPublicOrder();
+      registerJobToken(started.jobId, started.jobToken);
+      setActiveJobId(started.jobId);
+      setActiveJobToken(started.jobToken);
+      if (started.shopName) setShopName(started.shopName);
+      if (started.pricing) setPricing({ ...DEFAULT_PRICING, ...started.pricing });
+      setTtlMinutes(Math.max(1, Math.round((started.ttlSeconds || 1800) / 60)));
+      saveStoredSession({
+        jobId: started.jobId,
+        jobToken: started.jobToken,
+        expiresAt: started.expiresAt,
+      });
+    } catch (err) {
+      setInitError(
+        err instanceof Error ? err.message : 'Unable to start order session. Please try again.'
+      );
+    } finally {
+      setInitializing(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    const bootstrap = async () => {
+      setInitializing(true);
+      setInitError(null);
+
+      // Load public shop info in parallel (best-effort)
+      fetchPublicShopInfo()
+        .then((info) => {
+          if (cancelled) return;
+          if (info.shopName) setShopName(info.shopName);
+          if (info.pricing) setPricing({ ...DEFAULT_PRICING, ...info.pricing });
+          if (info.jobTtlSeconds) {
+            setTtlMinutes(Math.max(1, Math.round(info.jobTtlSeconds / 60)));
+          }
+        })
+        .catch(() => {
+          // Keep defaults if shop-info unavailable
+        });
+
+      if (!isStandee && propJobId) {
+        if (propToken) registerJobToken(propJobId, propToken);
+        setActiveJobId(propJobId);
+        setActiveJobToken(propToken || '');
+        try {
+          const job = await getJob(propJobId, propToken);
+          if (!cancelled) {
+            setItems(job.items);
+            if (job.ttlSeconds) {
+              setTtlMinutes(Math.max(1, Math.round(job.ttlSeconds / 60)));
+            }
+          }
+        } catch {
+          // Job may still allow uploads on legacy links; keep going silently
+        } finally {
+          if (!cancelled) setInitializing(false);
+        }
+        return;
+      }
+
+      // Standee mode: resume unexpired session or start a fresh public order
+      const saved = readStoredSession();
+      if (saved) {
+        registerJobToken(saved.jobId, saved.jobToken);
+        try {
+          const job = await getJob(saved.jobId, saved.jobToken);
+          if (!cancelled) {
+            setActiveJobId(saved.jobId);
+            setActiveJobToken(saved.jobToken);
+            setItems(job.items);
+            if (job.ttlSeconds) {
+              setTtlMinutes(Math.max(1, Math.round(job.ttlSeconds / 60)));
+            }
+            setInitializing(false);
+          }
+          return;
+        } catch {
+          saveStoredSession(null);
+        }
+      }
+
+      try {
+        const started = await startPublicOrder();
+        if (cancelled) return;
+        registerJobToken(started.jobId, started.jobToken);
+        setActiveJobId(started.jobId);
+        setActiveJobToken(started.jobToken);
+        if (started.shopName) setShopName(started.shopName);
+        if (started.pricing) setPricing({ ...DEFAULT_PRICING, ...started.pricing });
+        setTtlMinutes(Math.max(1, Math.round((started.ttlSeconds || 1800) / 60)));
+        saveStoredSession({
+          jobId: started.jobId,
+          jobToken: started.jobToken,
+          expiresAt: started.expiresAt,
+        });
+      } catch (err) {
+        if (!cancelled) {
+          setInitError(
+            err instanceof Error ? err.message : 'Unable to connect to print counter.'
+          );
+        }
+      } finally {
+        if (!cancelled) setInitializing(false);
+      }
+    };
+
+    void bootstrap();
+    return () => {
+      cancelled = true;
+    };
+  }, [isStandee, propJobId, propToken]);
+
   const handleSelected = async (fileList: FileList | null) => {
-    if (!fileList || fileList.length === 0) return;
+    if (!fileList || fileList.length === 0 || !activeJobId) return;
     const files = Array.from(fileList);
     setUploading(true);
     setError(null);
     try {
-      const items = await uploadFiles(jobId, files, {
+      const uploaded = await uploadFiles(activeJobId, files, {
         slot: slot === 'front' || slot === 'back' ? slot : undefined,
-        token,
+        token: activeJobToken || undefined,
       });
-      setUploadedNames((prev) => [
-        ...prev,
-        ...(items.length > 0 ? items.map((i) => i.filename) : files.map((f) => f.name)),
-      ]);
+      setItems((prev) => [...prev, ...uploaded]);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Upload failed. Please ask the counter operator.');
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Upload failed. Please try a smaller photo or ask the counter.'
+      );
     } finally {
       setUploading(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
@@ -40,134 +400,1181 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({ jobId, token
     }
   };
 
+  const handleDeleteItem = async (itemId: string) => {
+    if (!activeJobId) return;
+    setBusyItemId(itemId);
+    setError(null);
+    try {
+      await removeJobItem(activeJobId, itemId, activeJobToken || undefined);
+      setItems((prev) => {
+        const next = prev.filter((it) => it.itemId !== itemId);
+        if (next.length === 0 && step > 1) setStep(1);
+        return next;
+      });
+      if (editingItemId === itemId) setEditingItemId(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not remove file.');
+    } finally {
+      setBusyItemId(null);
+    }
+  };
+
+  const handleSwapItems = (indexA: number, indexB: number) => {
+    setItems((prev) => {
+      if (
+        indexA < 0 ||
+        indexB < 0 ||
+        indexA >= prev.length ||
+        indexB >= prev.length ||
+        indexA === indexB
+      ) {
+        return prev;
+      }
+      const next = [...prev];
+      const temp = next[indexA];
+      next[indexA] = next[indexB];
+      next[indexB] = temp;
+      return next;
+    });
+  };
+
+  const applyProcessToItem = async (item: JobItem, recipePatch: Partial<PipelineRecipe>) => {
+    if (!activeJobId) return;
+    const nextRecipe: PipelineRecipe = {
+      ...item.recipe,
+      ...recipePatch,
+    };
+    const res = await processJobItems(
+      activeJobId,
+      [item.itemId],
+      preset,
+      nextRecipe,
+      undefined,
+      undefined,
+      activeJobToken || undefined
+    );
+    const proc = res.processed.find((p) => p.itemId === item.itemId) ?? res.processed[0];
+    const bust = Date.now();
+    setItems((prev) =>
+      prev.map((it) => {
+        if (it.itemId !== item.itemId) return it;
+        const notes = proc?.aiNotes
+          ? Array.isArray(proc.aiNotes)
+            ? proc.aiNotes
+            : [proc.aiNotes]
+          : it.aiNotes;
+        return {
+          ...it,
+          recipe: nextRecipe,
+          processedProxyUrl: proc?.processedProxyUrl
+            ? buildAuthedMediaUrl(proc.processedProxyUrl, activeJobToken || undefined, bust)
+            : it.processedProxyUrl,
+          effectiveDpi: proc?.effectiveDpi ?? it.effectiveDpi,
+          dpiStatus: proc?.dpiStatus ?? it.dpiStatus,
+          aiNotes: notes,
+          cloudState: 'ready',
+        };
+      })
+    );
+  };
+
+  const handleQuickRotate = async (item: JobItem) => {
+    setBusyItemId(item.itemId);
+    setError(null);
+    try {
+      const nextRot = (((item.recipe.rotate90 ?? 0) + 90) % 360) as 0 | 90 | 180 | 270;
+      await applyProcessToItem(item, { rotate90: nextRot, crop: undefined });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Rotate failed. Please try again.');
+    } finally {
+      setBusyItemId(null);
+    }
+  };
+
+  const handleEditorApply = async (recipePatch: Partial<PipelineRecipe>) => {
+    const target = items.find((it) => it.itemId === editingItemId);
+    if (!target) return;
+    setEditorBusy(true);
+    setEditorError(null);
+    try {
+      await applyProcessToItem(target, recipePatch);
+      setEditingItemId(null);
+    } catch (err) {
+      setEditorError(err instanceof Error ? err.message : 'Could not apply edit.');
+    } finally {
+      setEditorBusy(false);
+    }
+  };
+
+  const handleSelectPreset = (nextPreset: PresetId) => {
+    setPreset(nextPreset);
+    const cfg = getPresetConfig(nextPreset);
+    setPaper(cfg.sheet.paper);
+    setCopies(cfg.sheet.copies);
+    setCutMarks(cfg.sheet.cutMarks);
+    setBorderless(cfg.sheet.borderless);
+    setMarginMm(cfg.sheet.marginMm);
+    setSheetFitMode(cfg.sheet.fitMode);
+    if (cfg.sheet.collage) {
+      setCollage(cfg.sheet.collage);
+    }
+  };
+
+  const handleSubmitOrder = async () => {
+    if (!activeJobId || items.length === 0) return;
+    setSubmitting(true);
+    setError(null);
+    try {
+      const order = await submitCustomerOrder(
+        activeJobId,
+        {
+          preset,
+          paper,
+          copies,
+          fitMode: preset === 'collage' ? collage.fitMode : sheetFitMode,
+          cutMarks,
+          borderless,
+          marginMm,
+          collage: preset === 'collage' ? collage : undefined,
+          itemIds: items.map((it) => it.itemId),
+          customerName: customerName.trim() || undefined,
+          note: note.trim() || undefined,
+        },
+        activeJobToken || undefined
+      );
+      setSubmittedOrder(order);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Could not send order to counter. Please check your connection and try again.'
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const estimatedTotal = useMemo(
+    () => estimateOrderPrice(pricing, preset, items.length, copies),
+    [pricing, preset, items.length, copies]
+  );
+
+  const sym = currencySymbol(pricing.currency);
+  const selectedPresetMeta =
+    CUSTOMER_PRESETS.find((p) => p.id === preset) ?? CUSTOMER_PRESETS[0];
+  const editingItem = items.find((it) => it.itemId === editingItemId) ?? null;
+
+  const collagePreviewItems = useMemo(
+    () =>
+      items.map((it) => ({
+        itemId: it.itemId,
+        url: it.processedProxyUrl || it.proxyUrl,
+        label: it.filename,
+      })),
+    [items]
+  );
+
+  const canGoNext = items.length > 0;
+
   return (
-    <div className="min-h-screen bg-[#F1F5F9] text-[#0F172A] flex flex-col items-center justify-center p-4">
-      <div className="w-full max-w-md bg-[#FFFFFF] border border-[#E2E8F0] rounded-2xl shadow-sm overflow-hidden">
+    <div className="min-h-screen bg-[#F1F5F9] text-[#0F172A] flex flex-col items-center px-3 py-4 sm:py-6">
+      <div className="w-full max-w-lg bg-[#FFFFFF] border border-[#E2E8F0] rounded-2xl shadow-sm overflow-hidden flex flex-col">
         {/* Header */}
-        <div className="px-5 py-4 border-b border-[#E2E8F0] bg-[#F8FAFC] flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-lg bg-[#2563EB] text-white flex items-center justify-center">
+        <header className="px-4 py-3.5 border-b border-[#E2E8F0] bg-[#F8FAFC] flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-[#2563EB] text-white flex items-center justify-center shrink-0 shadow-xs">
               <Printer className="w-5 h-5" />
             </div>
-            <div>
-              <h1 className="text-base font-bold text-[#0F172A]">DocPrint Studio</h1>
-              <p className="text-xs text-[#475569]">Direct Counter Upload</p>
+            <div className="min-w-0">
+              <h1 className="text-sm font-bold text-[#0F172A] truncate">{shopName}</h1>
+              <div className="flex items-center gap-1 text-[11px] text-[#047857] font-medium">
+                <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">Auto-deleted after print</span>
+              </div>
             </div>
           </div>
-          <span className="text-xs font-mono font-semibold px-2.5 py-1 rounded-md bg-[#FFFFFF] border border-[#E2E8F0] text-[#0F172A]">
-            Job #{jobId.slice(0, 8)}
-          </span>
-        </div>
 
-        {/* Body */}
-        <div className="p-5 space-y-4">
-          <p className="text-sm text-[#475569] leading-relaxed">
-            Send your original photo, ID card, or PDF directly to the print counter without compression.
-          </p>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {submittedOrder ? (
+              <span className="text-xs font-mono font-bold px-2.5 py-1 rounded-lg bg-[#EFF6FF] border border-[#BFDBFE] text-[#1D4ED8]">
+                Token {submittedOrder.tokenLabel}
+              </span>
+            ) : activeJobId ? (
+              <span className="text-xs font-mono font-semibold px-2 py-1 rounded-lg bg-[#FFFFFF] border border-[#E2E8F0] text-[#0F172A]">
+                Job #{activeJobId.slice(0, 6)}
+              </span>
+            ) : null}
 
-          {/* Optional ID Slot */}
-          <div>
-            <label className="block text-xs font-semibold text-[#0F172A] mb-1.5">
-              Document / ID Side (Optional)
-            </label>
-            <div className="grid grid-cols-3 gap-2">
+            {isStandee && !initializing && !submittedOrder && (
+              <button
+                type="button"
+                onClick={() => void startFreshStandeeOrder()}
+                title="Start New Order"
+                className="px-2 py-1 rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] hover:bg-[#F1F5F9] text-[11px] font-semibold text-[#475569] flex items-center gap-1"
+              >
+                <RefreshCw className="w-3 h-3" />
+                <span className="hidden xs:inline">New</span>
+              </button>
+            )}
+          </div>
+        </header>
+
+        {/* Loading state */}
+        {initializing && (
+          <div className="px-5 py-16 flex flex-col items-center justify-center gap-3 text-center">
+            <Loader2 className="w-7 h-7 animate-spin text-[#2563EB]" />
+            <p className="text-sm font-semibold text-[#0F172A]">Setting up your print session...</p>
+            <p className="text-xs text-[#64748B]">Private encrypted link · No app needed</p>
+          </div>
+        )}
+
+        {/* Fatal Init Error */}
+        {!initializing && initError && (
+          <div className="p-6 text-center space-y-4">
+            <div className="p-4 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-sm font-medium text-[#B91C1C]">
+              {initError}
+            </div>
+            <button
+              type="button"
+              onClick={() => void startFreshStandeeOrder()}
+              className="py-3 px-5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-bold inline-flex items-center gap-2"
+            >
+              <RefreshCw className="w-4 h-4" />
+              <span>Try Again</span>
+            </button>
+          </div>
+        )}
+
+        {/* Confirmation Screen */}
+        {!initializing && !initError && submittedOrder && (
+          <div className="p-6 text-center space-y-5">
+            <div className="w-14 h-14 mx-auto rounded-full bg-[#ECFDF5] border border-[#A7F3D0] text-[#059669] flex items-center justify-center">
+              <CheckCircle2 className="w-8 h-8" />
+            </div>
+
+            <div className="space-y-1">
+              <p className="text-xs font-bold uppercase tracking-wider text-[#047857]">
+                Sent to Print Counter!
+              </p>
+              <div className="py-4 px-5 mt-2 rounded-2xl bg-[#0F172A] text-white shadow-md">
+                <p className="text-[11px] font-semibold uppercase tracking-widest text-[#94A3B8]">
+                  Your Order Token
+                </p>
+                <p className="text-5xl font-black tracking-tight font-mono mt-1">
+                  {submittedOrder.tokenLabel}
+                </p>
+                <p className="text-xs font-medium text-[#CBD5E1] mt-2">
+                  Show this token at the counter
+                </p>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3.5 text-left space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-[#475569] font-medium">Estimated Total</span>
+                <span className="text-base font-extrabold text-[#0F172A]">
+                  {sym}
+                  {submittedOrder.estimatedTotal}
+                </span>
+              </div>
+              <div className="pt-2 border-t border-[#E2E8F0] flex flex-wrap gap-1.5 text-[11px] font-semibold text-[#334155]">
+                <span className="px-2 py-0.5 rounded-md bg-[#FFFFFF] border border-[#E2E8F0]">
+                  {selectedPresetMeta.label}
+                </span>
+                <span className="px-2 py-0.5 rounded-md bg-[#FFFFFF] border border-[#E2E8F0]">
+                  {submittedOrder.paper}
+                </span>
+                <span className="px-2 py-0.5 rounded-md bg-[#FFFFFF] border border-[#E2E8F0]">
+                  {submittedOrder.copies} {submittedOrder.copies === 1 ? 'copy' : 'copies'}
+                </span>
+                <span className="px-2 py-0.5 rounded-md bg-[#FFFFFF] border border-[#E2E8F0]">
+                  {submittedOrder.itemCount} {submittedOrder.itemCount === 1 ? 'file' : 'files'}
+                </span>
+              </div>
+              {submittedOrder.customerName && (
+                <p className="text-xs text-[#475569]">
+                  Name: <strong className="text-[#0F172A]">{submittedOrder.customerName}</strong>
+                </p>
+              )}
+              {submittedOrder.note && (
+                <p className="text-xs text-[#475569]">
+                  Note: <span className="text-[#0F172A]">{submittedOrder.note}</span>
+                </p>
+              )}
+            </div>
+
+            <div className="p-3 rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] flex items-center gap-2 text-left text-[11px] text-[#065F46]">
+              <ShieldCheck className="w-4 h-4 shrink-0 text-[#059669]" />
+              <span>
+                Your files are encrypted and automatically wiped after printing (max {ttlMinutes}{' '}
+                min TTL).
+              </span>
+            </div>
+
+            <button
+              type="button"
+              onClick={() =>
+                isStandee ? void startFreshStandeeOrder() : resetLocalOrderState()
+              }
+              className="w-full py-3.5 px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-bold shadow-sm flex items-center justify-center gap-2"
+            >
+              <RefreshCw className="w-4 h-4" />
+              <span>Start Another Print Order</span>
+            </button>
+          </div>
+        )}
+
+        {/* Active 4-Step Wizard */}
+        {!initializing && !initError && !submittedOrder && (
+          <>
+            {/* Step Bar */}
+            <nav
+              aria-label="Order steps"
+              className="px-3 py-2.5 border-b border-[#E2E8F0] bg-[#FFFFFF] grid grid-cols-4 gap-1.5"
+            >
               {(
                 [
-                  { id: '', label: 'Auto / Doc' },
-                  { id: 'front', label: 'ID Front' },
-                  { id: 'back', label: 'ID Back' },
+                  { id: 1, label: 'Upload' },
+                  { id: 2, label: 'Edit' },
+                  { id: 3, label: 'Layout' },
+                  { id: 4, label: 'Send' },
                 ] as const
-              ).map((opt) => (
-                <button
-                  key={opt.label}
-                  type="button"
-                  onClick={() => setSlot(opt.id)}
-                  className={`py-2 px-2 rounded-lg text-xs font-semibold border transition-colors ${
-                    slot === opt.id
-                      ? 'bg-[#EFF6FF] border-[#2563EB] text-[#1D4ED8]'
-                      : 'bg-[#F8FAFC] border-[#E2E8F0] text-[#475569]'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-          </div>
+              ).map((s) => {
+                const active = step === s.id;
+                const done = step > s.id;
+                const disabled = s.id > 1 && items.length === 0;
+                return (
+                  <button
+                    key={s.id}
+                    type="button"
+                    disabled={disabled}
+                    onClick={() => setStep(s.id)}
+                    className={`py-1.5 px-1 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 transition-colors ${
+                      active
+                        ? 'bg-[#EFF6FF] text-[#1D4ED8] border border-[#BFDBFE]'
+                        : done
+                          ? 'bg-[#F8FAFC] text-[#047857] border border-[#D1FAE5]'
+                          : 'bg-[#F8FAFC] text-[#64748B] border border-transparent'
+                    } disabled:opacity-45`}
+                  >
+                    <span
+                      className={`w-4 h-4 rounded-full text-[10px] flex items-center justify-center font-extrabold ${
+                        active
+                          ? 'bg-[#2563EB] text-white'
+                          : done
+                            ? 'bg-[#10B981] text-white'
+                            : 'bg-[#E2E8F0] text-[#475569]'
+                      }`}
+                    >
+                      {s.id}
+                    </span>
+                    <span>{s.label}</span>
+                  </button>
+                );
+              })}
+            </nav>
 
-          {/* Primary Actions */}
-          <div className="space-y-2.5 pt-1">
-            <button
-              type="button"
-              disabled={uploading}
-              onClick={() => fileInputRef.current?.click()}
-              className="w-full py-3.5 px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-bold text-sm flex items-center justify-center gap-2 shadow-sm disabled:opacity-50"
-            >
-              {uploading ? (
-                <Loader2 className="w-5 h-5 animate-spin" />
-              ) : (
-                <FileUp className="w-5 h-5" />
+            {/* Step Body */}
+            <div className="p-4 space-y-4">
+              {error && (
+                <div className="p-3 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-xs font-medium text-[#B91C1C] flex items-start justify-between gap-2">
+                  <span>{error}</span>
+                  <button
+                    type="button"
+                    onClick={() => setError(null)}
+                    aria-label="Dismiss error"
+                    className="shrink-0 text-[#B91C1C] hover:text-[#7F1D1D]"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
               )}
-              <span>{uploading ? 'Uploading to Counter...' : 'Choose Photos or PDF'}</span>
-            </button>
 
-            <button
-              type="button"
-              disabled={uploading}
-              onClick={() => cameraInputRef.current?.click()}
-              className="w-full py-3 px-4 rounded-xl bg-[#F8FAFC] hover:bg-[#F1F5F9] text-[#0F172A] border border-[#E2E8F0] font-semibold text-sm flex items-center justify-center gap-2 disabled:opacity-50"
-            >
-              <Camera className="w-5 h-5 text-[#2563EB]" />
-              <span>Take Photo with Camera</span>
-            </button>
-          </div>
+              {/* STEP 1: UPLOAD */}
+              {step === 1 && (
+                <div className="space-y-4">
+                  <div className="space-y-1">
+                    <h2 className="text-base font-bold text-[#0F172A]">Upload Photos or PDF</h2>
+                    <p className="text-xs text-[#475569]">
+                      Zero compression — send directly from your phone gallery or camera.
+                    </p>
+                  </div>
 
-          <input
-            ref={fileInputRef}
-            type="file"
-            multiple
-            accept="image/*,application/pdf"
-            className="hidden"
-            onChange={(e) => handleSelected(e.target.files)}
-          />
-          <input
-            ref={cameraInputRef}
-            type="file"
-            accept="image/*"
-            capture="environment"
-            className="hidden"
-            onChange={(e) => handleSelected(e.target.files)}
-          />
+                  {/* Optional Tag */}
+                  <div>
+                    <label className="block text-xs font-semibold text-[#0F172A] mb-1.5">
+                      Tag (Optional)
+                    </label>
+                    <div className="grid grid-cols-3 gap-2">
+                      {(
+                        [
+                          { id: '', label: 'Auto / Doc' },
+                          { id: 'front', label: 'ID Front' },
+                          { id: 'back', label: 'ID Back' },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.label}
+                          type="button"
+                          onClick={() => setSlot(opt.id)}
+                          className={`py-2 px-2 rounded-xl text-xs font-semibold border transition-colors ${
+                            slot === opt.id
+                              ? 'bg-[#EFF6FF] border-[#2563EB] text-[#1D4ED8]'
+                              : 'bg-[#F8FAFC] border-[#E2E8F0] text-[#475569]'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
 
-          {error && (
-            <div className="p-3 rounded-lg bg-[#FEF2F2] border border-[#FECACA] text-xs font-medium text-[#B91C1C]">
-              {error}
-            </div>
-          )}
+                  {/* Upload Buttons */}
+                  <div className="space-y-2.5">
+                    <button
+                      type="button"
+                      disabled={uploading || !activeJobId}
+                      onClick={() => fileInputRef.current?.click()}
+                      className="w-full py-3.5 px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-bold text-sm flex items-center justify-center gap-2 shadow-sm disabled:opacity-50"
+                    >
+                      {uploading ? (
+                        <Loader2 className="w-5 h-5 animate-spin" />
+                      ) : (
+                        <FileUp className="w-5 h-5" />
+                      )}
+                      <span>{uploading ? 'Uploading...' : 'Choose Photos / PDF'}</span>
+                    </button>
 
-          {uploadedNames.length > 0 && (
-            <div className="p-3.5 rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] space-y-1.5">
-              <div className="flex items-center gap-1.5 text-xs font-bold text-[#047857]">
-                <CheckCircle2 className="w-4 h-4" />
-                <span>Sent to print counter!</span>
+                    <button
+                      type="button"
+                      disabled={uploading || !activeJobId}
+                      onClick={() => cameraInputRef.current?.click()}
+                      className="w-full py-3 px-4 rounded-xl bg-[#F8FAFC] hover:bg-[#F1F5F9] text-[#0F172A] border border-[#E2E8F0] font-semibold text-sm flex items-center justify-center gap-2 disabled:opacity-50"
+                    >
+                      <Camera className="w-5 h-5 text-[#2563EB]" />
+                      <span>Take Photo</span>
+                    </button>
+                  </div>
+
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    multiple
+                    accept="image/*,application/pdf"
+                    className="hidden"
+                    onChange={(e) => void handleSelected(e.target.files)}
+                  />
+                  <input
+                    ref={cameraInputRef}
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    className="hidden"
+                    onChange={(e) => void handleSelected(e.target.files)}
+                  />
+
+                  {/* Live Thumbnail Strip */}
+                  {items.length > 0 && (
+                    <div className="space-y-2 pt-1">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-bold text-[#0F172A]">
+                          Uploaded ({items.length})
+                        </span>
+                        <span className="text-[11px] text-[#047857] font-semibold">
+                          Ready to edit
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-2">
+                        {items.map((item, idx) => {
+                          const thumbUrl = item.processedProxyUrl || item.proxyUrl;
+                          const isRemoving = busyItemId === item.itemId;
+                          return (
+                            <div
+                              key={item.itemId}
+                              className="relative aspect-square rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] overflow-hidden group"
+                            >
+                              {isPdfItem(item) ? (
+                                <div className="w-full h-full flex flex-col items-center justify-center p-2 text-center gap-1">
+                                  <FileText className="w-7 h-7 text-[#2563EB]" />
+                                  <span className="text-[10px] font-semibold text-[#334155] line-clamp-2 break-all">
+                                    {item.filename}
+                                  </span>
+                                </div>
+                              ) : (
+                                <img
+                                  src={thumbUrl}
+                                  alt={item.filename}
+                                  className="w-full h-full object-cover"
+                                />
+                              )}
+
+                              <span className="absolute top-1 left-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[#0F172A]/75 text-white text-[9px] font-bold flex items-center justify-center">
+                                {idx + 1}
+                              </span>
+
+                              {item.slot && (
+                                <span className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded bg-[#2563EB]/90 text-white text-[9px] font-bold uppercase">
+                                  {item.slot}
+                                </span>
+                              )}
+
+                              <button
+                                type="button"
+                                disabled={isRemoving}
+                                onClick={() => void handleDeleteItem(item.itemId)}
+                                aria-label={`Remove ${item.filename}`}
+                                className="absolute top-1 right-1 w-6 h-6 rounded-full bg-[#FFFFFF]/95 border border-[#CBD5E1] text-[#B91C1C] hover:bg-[#FEF2F2] flex items-center justify-center shadow-xs disabled:opacity-50"
+                              >
+                                {isRemoving ? (
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                ) : (
+                                  <X className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    disabled={!canGoNext || uploading}
+                    onClick={() => setStep(2)}
+                    className="w-full py-3.5 px-4 rounded-xl bg-[#0F172A] hover:bg-[#1E293B] text-white text-sm font-bold flex items-center justify-center gap-2 shadow-sm disabled:opacity-40"
+                  >
+                    <span>Next: Edit</span>
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
+
+              {/* STEP 2: EDIT */}
+              {step === 2 && (
+                <div className="space-y-3.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <h2 className="text-base font-bold text-[#0F172A]">Crop, Rotate & Clean</h2>
+                      <p className="text-xs text-[#475569]">
+                        Tap any photo to crop, auto-clean, or swap background.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setStep(1)}
+                      className="text-xs font-semibold text-[#2563EB] hover:underline shrink-0"
+                    >
+                      + Add more
+                    </button>
+                  </div>
+
+                  <div className="space-y-2.5">
+                    {items.map((item, idx) => {
+                      const imgUrl = item.processedProxyUrl || item.proxyUrl;
+                      const isBusy = busyItemId === item.itemId;
+                      return (
+                        <div
+                          key={item.itemId}
+                          className="p-2.5 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] flex items-center gap-3"
+                        >
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => {
+                              setEditorError(null);
+                              setEditingItemId(item.itemId);
+                            }}
+                            className="relative w-16 h-16 rounded-lg border border-[#CBD5E1] bg-[#FFFFFF] overflow-hidden shrink-0"
+                          >
+                            {isPdfItem(item) ? (
+                              <div className="w-full h-full flex items-center justify-center">
+                                <FileText className="w-6 h-6 text-[#2563EB]" />
+                              </div>
+                            ) : (
+                              <img
+                                src={imgUrl}
+                                alt={item.filename}
+                                className="w-full h-full object-cover"
+                              />
+                            )}
+                            <span className="absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-[#0F172A]/75 text-white text-[9px] font-bold flex items-center justify-center">
+                              {idx + 1}
+                            </span>
+                          </button>
+
+                          <div className="flex-1 min-w-0 space-y-1.5">
+                            <div className="min-w-0">
+                              <p className="text-xs font-bold text-[#0F172A] truncate">
+                                {item.filename}
+                              </p>
+                              <div className="flex flex-wrap items-center gap-1 mt-0.5">
+                                {item.slot && (
+                                  <span className="px-1.5 py-0.5 rounded bg-[#EFF6FF] text-[#1D4ED8] text-[10px] font-bold uppercase">
+                                    {item.slot}
+                                  </span>
+                                )}
+                                {item.recipe.aiBgReplace &&
+                                  item.recipe.aiBgReplace !== 'none' && (
+                                    <span className="px-1.5 py-0.5 rounded bg-[#ECFDF5] text-[#047857] text-[10px] font-semibold">
+                                      {item.recipe.aiBgReplace === 'white'
+                                        ? 'White BG'
+                                        : 'Blue BG'}
+                                    </span>
+                                  )}
+                                {item.recipe.docMode === 'bw-binarized' && (
+                                  <span className="px-1.5 py-0.5 rounded bg-[#E2E8F0] text-[#334155] text-[10px] font-semibold">
+                                    B&W
+                                  </span>
+                                )}
+                                {item.recipe.watermark === 'copy-only' && (
+                                  <span className="px-1.5 py-0.5 rounded bg-[#FEF3C7] text-[#92400E] text-[10px] font-semibold">
+                                    Copy Only
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => {
+                                  setEditorError(null);
+                                  setEditingItemId(item.itemId);
+                                }}
+                                className="px-2.5 py-1 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-[11px] font-semibold flex items-center gap-1 disabled:opacity-50"
+                              >
+                                <Pencil className="w-3 h-3" />
+                                <span>Edit</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handleQuickRotate(item)}
+                                className="px-2 py-1 rounded-lg border border-[#CBD5E1] bg-[#FFFFFF] hover:bg-[#F1F5F9] text-[#0F172A] text-[11px] font-semibold flex items-center gap-1 disabled:opacity-50"
+                              >
+                                {isBusy ? (
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                ) : (
+                                  <RotateCw className="w-3 h-3 text-[#2563EB]" />
+                                )}
+                                <span>90°</span>
+                              </button>
+
+                              {items.length > 1 && (
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() =>
+                                    handleSwapItems(idx, idx + 1 < items.length ? idx + 1 : 0)
+                                  }
+                                  title="Swap position"
+                                  className="px-2 py-1 rounded-lg border border-[#CBD5E1] bg-[#FFFFFF] hover:bg-[#F1F5F9] text-[#0F172A] text-[11px] font-semibold flex items-center gap-1 disabled:opacity-50"
+                                >
+                                  <ArrowLeftRight className="w-3 h-3 text-[#475569]" />
+                                  <span>Swap</span>
+                                </button>
+                              )}
+
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => void handleDeleteItem(item.itemId)}
+                                aria-label={`Delete ${item.filename}`}
+                                className="px-2 py-1 rounded-lg border border-[#FECACA] bg-[#FFFFFF] hover:bg-[#FEF2F2] text-[#B91C1C] text-[11px] font-semibold flex items-center gap-1 disabled:opacity-50"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setStep(1)}
+                      className="py-3 px-4 rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] hover:bg-[#F8FAFC] text-[#0F172A] text-sm font-semibold flex items-center gap-1"
+                    >
+                      <ArrowLeft className="w-4 h-4" />
+                      <span>Back</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!canGoNext}
+                      onClick={() => setStep(3)}
+                      className="flex-1 py-3 px-4 rounded-xl bg-[#0F172A] hover:bg-[#1E293B] text-white text-sm font-bold flex items-center justify-center gap-2 shadow-sm disabled:opacity-40"
+                    >
+                      <span>Next: Layout & Collage</span>
+                      <ArrowRight className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* STEP 3: LAYOUT & COLLAGE */}
+              {step === 3 && (
+                <div className="space-y-4">
+                  <div>
+                    <h2 className="text-base font-bold text-[#0F172A]">Layout & Collage</h2>
+                    <p className="text-xs text-[#475569]">
+                      Choose a print style, paper size, and number of copies.
+                    </p>
+                  </div>
+
+                  {/* Preset Cards */}
+                  <div className="grid grid-cols-2 gap-2">
+                    {CUSTOMER_PRESETS.map((p) => {
+                      const active = preset === p.id;
+                      const isCollageCard = p.id === 'collage';
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => handleSelectPreset(p.id)}
+                          className={`p-2.5 rounded-xl border text-left transition-all ${
+                            isCollageCard ? 'col-span-2' : ''
+                          } ${
+                            active
+                              ? 'border-[#2563EB] bg-[#EFF6FF] shadow-xs'
+                              : 'border-[#E2E8F0] bg-[#FFFFFF] hover:bg-[#F8FAFC]'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2">
+                            <div
+                              className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${
+                                active ? 'bg-[#DBEAFE]' : 'bg-[#F1F5F9]'
+                              }`}
+                            >
+                              {renderPresetIcon(p.icon, active)}
+                            </div>
+                            <div className="min-w-0">
+                              <div
+                                className={`text-xs font-bold truncate ${
+                                  active ? 'text-[#1D4ED8]' : 'text-[#0F172A]'
+                                }`}
+                              >
+                                {p.label}
+                              </div>
+                              <div className="text-[10px] text-[#475569] truncate">
+                                {p.shortDesc}
+                              </div>
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Paper + Copies + Cut Marks */}
+                  <div className="p-3 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] space-y-3">
+                    <div>
+                      <label className="block text-[11px] font-bold text-[#0F172A] mb-1.5">
+                        Paper Size
+                      </label>
+                      <div className="grid grid-cols-4 gap-1.5">
+                        {PAPER_OPTIONS.map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => setPaper(opt.id)}
+                            className={`py-2 rounded-lg text-xs font-semibold border transition-colors ${
+                              paper === opt.id
+                                ? 'border-[#2563EB] bg-[#EFF6FF] text-[#1D4ED8]'
+                                : 'border-[#E2E8F0] bg-[#FFFFFF] text-[#475569]'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-bold text-[#0F172A] mb-1.5">
+                        Copies
+                      </label>
+                      <div className="grid grid-cols-5 gap-1.5">
+                        {COPY_OPTIONS.map((c) => (
+                          <button
+                            key={c}
+                            type="button"
+                            onClick={() => setCopies(c)}
+                            className={`py-2 rounded-lg text-xs font-bold border transition-colors ${
+                              copies === c
+                                ? 'border-[#2563EB] bg-[#EFF6FF] text-[#1D4ED8]'
+                                : 'border-[#E2E8F0] bg-[#FFFFFF] text-[#475569]'
+                            }`}
+                          >
+                            {c}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => setCutMarks((prev) => !prev)}
+                      className={`w-full px-3 py-2 rounded-lg border flex items-center justify-between text-xs font-semibold ${
+                        cutMarks
+                          ? 'border-[#2563EB] bg-[#EFF6FF] text-[#1D4ED8]'
+                          : 'border-[#E2E8F0] bg-[#FFFFFF] text-[#334155]'
+                      }`}
+                    >
+                      <span className="flex items-center gap-1.5">
+                        <Scissors className="w-3.5 h-3.5" />
+                        <span>Add Cut Marks</span>
+                      </span>
+                      <span className="text-[11px] font-bold">{cutMarks ? 'ON' : 'OFF'}</span>
+                    </button>
+                  </div>
+
+                  {/* Collage Studio Panel */}
+                  {preset === 'collage' && (
+                    <div className="p-3 rounded-xl border border-[#BFDBFE] bg-[#F8FAFC] space-y-3">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-bold text-[#1D4ED8] flex items-center gap-1.5">
+                          <LayoutGrid className="w-4 h-4" />
+                          <span>Collage Designer</span>
+                        </span>
+                        <span className="text-[10px] font-semibold text-[#475569]">
+                          {items.length} {items.length === 1 ? 'photo' : 'photos'}
+                        </span>
+                      </div>
+
+                      {/* Template Selector (all 7) */}
+                      <div className="grid grid-cols-4 gap-1.5">
+                        {COLLAGE_TEMPLATES.map((tpl) => {
+                          const active = collage.template === tpl.id;
+                          return (
+                            <button
+                              key={tpl.id}
+                              type="button"
+                              onClick={() =>
+                                setCollage((prev) => ({
+                                  ...prev,
+                                  template: tpl.id as CollageTemplate,
+                                }))
+                              }
+                              className={`py-2 px-1 rounded-lg border text-center transition-colors ${
+                                active
+                                  ? 'border-[#2563EB] bg-[#EFF6FF] text-[#1D4ED8]'
+                                  : 'border-[#E2E8F0] bg-[#FFFFFF] text-[#334155]'
+                              }`}
+                            >
+                              <div className="text-[11px] font-bold leading-tight">
+                                {tpl.label}
+                              </div>
+                              <div className="text-[9px] text-[#64748B]">{tpl.cellCount} pics</div>
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      {/* Interactive Live Collage Preview */}
+                      <CollagePreviewGrid
+                        items={collagePreviewItems}
+                        template={collage.template}
+                        orientation={collage.orientation}
+                        gapMm={collage.gapMm}
+                        bgColor={collage.bgColor}
+                        fitMode={collage.fitMode}
+                        paper={paper}
+                        onSwap={handleSwapItems}
+                      />
+
+                      {/* Orientation + Fit/Fill */}
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="block text-[10px] font-bold text-[#475569] mb-1">
+                            Orientation
+                          </label>
+                          <div className="grid grid-cols-2 gap-1">
+                            {(['portrait', 'landscape'] as const).map((o) => (
+                              <button
+                                key={o}
+                                type="button"
+                                onClick={() => setCollage((prev) => ({ ...prev, orientation: o }))}
+                                className={`py-1.5 rounded-lg border text-[11px] font-semibold capitalize ${
+                                  collage.orientation === o
+                                    ? 'border-[#2563EB] bg-[#EFF6FF] text-[#1D4ED8]'
+                                    : 'border-[#E2E8F0] bg-[#FFFFFF] text-[#475569]'
+                                }`}
+                              >
+                                {o}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div>
+                          <label className="block text-[10px] font-bold text-[#475569] mb-1">
+                            Photo Fit
+                          </label>
+                          <div className="grid grid-cols-2 gap-1">
+                            {(['fill', 'fit'] as const).map((f) => (
+                              <button
+                                key={f}
+                                type="button"
+                                onClick={() => setCollage((prev) => ({ ...prev, fitMode: f }))}
+                                className={`py-1.5 rounded-lg border text-[11px] font-semibold capitalize ${
+                                  collage.fitMode === f
+                                    ? 'border-[#2563EB] bg-[#EFF6FF] text-[#1D4ED8]'
+                                    : 'border-[#E2E8F0] bg-[#FFFFFF] text-[#475569]'
+                                }`}
+                              >
+                                {f}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Gap + Background */}
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="block text-[10px] font-bold text-[#475569] mb-1">
+                            Gap ({collage.gapMm} mm)
+                          </label>
+                          <div className="grid grid-cols-5 gap-1">
+                            {GAP_OPTIONS.map((g) => (
+                              <button
+                                key={g}
+                                type="button"
+                                onClick={() => setCollage((prev) => ({ ...prev, gapMm: g }))}
+                                className={`py-1.5 rounded-md border text-[10px] font-bold ${
+                                  collage.gapMm === g
+                                    ? 'border-[#2563EB] bg-[#EFF6FF] text-[#1D4ED8]'
+                                    : 'border-[#E2E8F0] bg-[#FFFFFF] text-[#475569]'
+                                }`}
+                              >
+                                {g}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div>
+                          <label className="block text-[10px] font-bold text-[#475569] mb-1">
+                            Background
+                          </label>
+                          <div className="grid grid-cols-3 gap-1">
+                            {BG_SWATCHES.map((bg) => (
+                              <button
+                                key={bg.value}
+                                type="button"
+                                onClick={() =>
+                                  setCollage((prev) => ({ ...prev, bgColor: bg.value }))
+                                }
+                                className={`py-1.5 px-1 rounded-md border text-[10px] font-semibold flex items-center justify-center gap-1 ${
+                                  collage.bgColor === bg.value
+                                    ? 'border-[#2563EB] bg-[#EFF6FF] text-[#1D4ED8]'
+                                    : 'border-[#E2E8F0] bg-[#FFFFFF] text-[#475569]'
+                                }`}
+                              >
+                                <span
+                                  className="w-2.5 h-2.5 rounded-full border border-[#CBD5E1] shrink-0"
+                                  style={{ backgroundColor: bg.value }}
+                                />
+                                <span>{bg.label}</span>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Optional Name & Note */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-[#0F172A] mb-1">
+                        Your Name (optional)
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={40}
+                        value={customerName}
+                        onChange={(e) => setCustomerName(e.target.value)}
+                        placeholder="e.g. Rahul"
+                        className="w-full px-3 py-2 rounded-xl border border-[#CBD5E1] bg-[#FFFFFF] text-xs text-[#0F172A] placeholder:text-[#94A3B8] focus:outline-none focus:ring-2 focus:ring-[#2563EB]/30 focus:border-[#2563EB]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-[#0F172A] mb-1">
+                        Note for Shopkeeper (optional)
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={120}
+                        value={note}
+                        onChange={(e) => setNote(e.target.value)}
+                        placeholder="e.g. glossy paper"
+                        className="w-full px-3 py-2 rounded-xl border border-[#CBD5E1] bg-[#FFFFFF] text-xs text-[#0F172A] placeholder:text-[#94A3B8] focus:outline-none focus:ring-2 focus:ring-[#2563EB]/30 focus:border-[#2563EB]"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setStep(2)}
+                      className="py-3 px-4 rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] hover:bg-[#F8FAFC] text-[#0F172A] text-sm font-semibold flex items-center gap-1"
+                    >
+                      <ArrowLeft className="w-4 h-4" />
+                      <span>Back</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setStep(4)}
+                      className="flex-1 py-3 px-4 rounded-xl bg-[#0F172A] hover:bg-[#1E293B] text-white text-sm font-bold flex items-center justify-center gap-2 shadow-sm"
+                    >
+                      <span>Review & Price</span>
+                      <ArrowRight className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* STEP 4: REVIEW, PRICE & SUBMIT */}
+              {step === 4 && (
+                <div className="space-y-4">
+                  <div>
+                    <h2 className="text-base font-bold text-[#0F172A]">Review & Send Order</h2>
+                    <p className="text-xs text-[#475569]">
+                      Confirm your print details and get your counter token.
+                    </p>
+                  </div>
+
+                  {/* Estimated Price Hero */}
+                  <div className="p-4 rounded-2xl bg-[#EFF6FF] border border-[#BFDBFE] flex items-center justify-between">
+                    <div>
+                      <p className="text-[11px] font-bold uppercase tracking-wide text-[#1D4ED8]">
+                        Estimated Total
+                      </p>
+                      <p className="text-[11px] text-[#475569]">Pay at counter after printing</p>
+                    </div>
+                    <div className="text-3xl font-black text-[#0F172A]">
+                      {sym}
+                      {estimatedTotal}
+                    </div>
+                  </div>
+
+                  {/* Mini Collage Preview when Collage */}
+                  {preset === 'collage' && (
+                    <CollagePreviewGrid
+                      items={collagePreviewItems}
+                      template={collage.template}
+                      orientation={collage.orientation}
+                      gapMm={collage.gapMm}
+                      bgColor={collage.bgColor}
+                      fitMode={collage.fitMode}
+                      paper={paper}
+                      compact
+                    />
+                  )}
+
+                  {/* Summary Table */}
+                  <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] divide-y divide-[#E2E8F0] text-xs">
+                    <div className="px-3.5 py-2.5 flex items-center justify-between">
+                      <span className="text-[#475569]">Print Type</span>
+                      <span className="font-bold text-[#0F172A]">
+                        {selectedPresetMeta.label}
+                        {preset === 'collage'
+                          ? ` (${COLLAGE_TEMPLATES.find((t) => t.id === collage.template)?.label ?? collage.template})`
+                          : ''}
+                      </span>
+                    </div>
+                    <div className="px-3.5 py-2.5 flex items-center justify-between">
+                      <span className="text-[#475569]">Paper Size</span>
+                      <span className="font-bold text-[#0F172A]">{paper}</span>
+                    </div>
+                    <div className="px-3.5 py-2.5 flex items-center justify-between">
+                      <span className="text-[#475569]">Copies</span>
+                      <span className="font-bold text-[#0F172A]">{copies}</span>
+                    </div>
+                    <div className="px-3.5 py-2.5 flex items-center justify-between">
+                      <span className="text-[#475569]">Files</span>
+                      <span className="font-bold text-[#0F172A]">{items.length}</span>
+                    </div>
+                    <div className="px-3.5 py-2.5 flex items-center justify-between">
+                      <span className="text-[#475569]">Cut Marks</span>
+                      <span className="font-bold text-[#0F172A]">{cutMarks ? 'Yes' : 'No'}</span>
+                    </div>
+                    {customerName.trim() && (
+                      <div className="px-3.5 py-2.5 flex items-center justify-between">
+                        <span className="text-[#475569]">Name</span>
+                        <span className="font-bold text-[#0F172A]">{customerName.trim()}</span>
+                      </div>
+                    )}
+                    {note.trim() && (
+                      <div className="px-3.5 py-2.5 flex items-start justify-between gap-4">
+                        <span className="text-[#475569] shrink-0">Note</span>
+                        <span className="font-medium text-[#0F172A] text-right">{note.trim()}</span>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      disabled={submitting}
+                      onClick={() => setStep(3)}
+                      className="py-3.5 px-4 rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] hover:bg-[#F8FAFC] text-[#0F172A] text-sm font-semibold flex items-center gap-1 disabled:opacity-50"
+                    >
+                      <ArrowLeft className="w-4 h-4" />
+                      <span>Back</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={submitting || items.length === 0}
+                      onClick={() => void handleSubmitOrder()}
+                      className="flex-1 py-3.5 px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-bold flex items-center justify-center gap-2 shadow-sm disabled:opacity-60"
+                    >
+                      {submitting ? (
+                        <Loader2 className="w-5 h-5 animate-spin" />
+                      ) : (
+                        <Send className="w-4 h-4" />
+                      )}
+                      <span>{submitting ? 'Sending Order...' : 'Send to Print Counter'}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Footer Privacy Badge */}
+              <div className="pt-3 border-t border-[#E2E8F0] flex items-center gap-2 text-[11px] text-[#475569]">
+                <ShieldCheck className="w-4 h-4 text-[#2563EB] shrink-0" />
+                <span>
+                  Encrypted ephemeral transfer · Auto-deleted after printing (max {ttlMinutes} min
+                  TTL).
+                </span>
               </div>
-              <ul className="space-y-1 text-xs text-[#065F46]">
-                {uploadedNames.map((name, i) => (
-                  <li key={`${name}-${i}`} className="truncate font-medium">
-                    • {name}
-                  </li>
-                ))}
-              </ul>
             </div>
-          )}
-
-          <div className="pt-2 border-t border-[#E2E8F0] flex items-center gap-2 text-[11px] text-[#475569]">
-            <ShieldCheck className="w-4 h-4 text-[#2563EB] shrink-0" />
-            <span>
-              Encrypted ephemeral transfer · Auto-deleted after printing (max 30 min TTL).
-            </span>
-          </div>
-        </div>
+          </>
+        )}
       </div>
+
+      {/* Crop & Filter Editor Modal */}
+      {editingItem && (
+        <MobileCropEditor
+          item={editingItem}
+          busy={editorBusy}
+          error={editorError}
+          onCancel={() => {
+            if (!editorBusy) {
+              setEditingItemId(null);
+              setEditorError(null);
+            }
+          }}
+          onApply={handleEditorApply}
+        />
+      )}
     </div>
   );
 };

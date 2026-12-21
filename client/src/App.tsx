@@ -5,6 +5,7 @@ import {
   deleteShopProfile,
   fetchHealth,
   fetchReceiptBlob,
+  fetchShopOrders,
   fetchShopPricing,
   fetchShopProfiles,
   fetchShopSettings,
@@ -24,6 +25,7 @@ import {
   subscribeJobEvents,
   updateCounterPin,
   updateItemSlot,
+  updateShopOrderStatus,
   updateShopPricing,
   updateShopSettings,
   uploadDataUrl,
@@ -38,12 +40,14 @@ import {
 } from './presets';
 import {
   BaseMode,
+  CollageOptions,
   JobInfo,
   JobItem,
   PassportSize,
   PipelineRecipe,
   PresetId,
   PrinterProfile,
+  PrintOrder,
   RenderSheetPayload,
   SampleType,
   SheetConfig,
@@ -60,18 +64,26 @@ import { CenterLiveCanvas } from './components/CenterLiveCanvas';
 import { PortalPresetOption, RightInspector } from './components/RightInspector';
 import { BottomPrintBar } from './components/BottomPrintBar';
 import { QrUploadModal } from './components/QrUploadModal';
+import { OrdersQueueModal } from './components/OrdersQueueModal';
 import { ShopDashboardModal } from './components/ShopDashboardModal';
 import { MobileUploadPage } from './components/MobileUploadPage';
 
-function parseMobileRoute(): { isMobile: boolean; jobId: string; token?: string } {
+function parseMobileRoute(): {
+  mode: 'none' | 'upload' | 'standee';
+  jobId: string;
+  token?: string;
+} {
   const path = window.location.pathname;
+  if (/^\/order\/?$/.test(path)) {
+    return { mode: 'standee', jobId: '' };
+  }
   const match = path.match(/^\/mobile-upload\/([^/]+)\/?$/);
   if (!match) {
-    return { isMobile: false, jobId: '' };
+    return { mode: 'none', jobId: '' };
   }
   const params = new URLSearchParams(window.location.search);
   return {
-    isMobile: true,
+    mode: 'upload',
     jobId: decodeURIComponent(match[1]),
     token: params.get('token') ?? undefined,
   };
@@ -79,8 +91,17 @@ function parseMobileRoute(): { isMobile: boolean; jobId: string; token?: string 
 
 export function App() {
   const mobileRoute = useMemo(() => parseMobileRoute(), []);
-  if (mobileRoute.isMobile && mobileRoute.jobId) {
-    return <MobileUploadPage jobId={mobileRoute.jobId} token={mobileRoute.token} />;
+  if (mobileRoute.mode === 'standee') {
+    return <MobileUploadPage mode="standee" />;
+  }
+  if (mobileRoute.mode === 'upload' && mobileRoute.jobId) {
+    return (
+      <MobileUploadPage
+        mode="upload"
+        jobId={mobileRoute.jobId}
+        token={mobileRoute.token}
+      />
+    );
   }
 
   return <CounterWorkspace />;
@@ -100,7 +121,13 @@ const CounterWorkspace: React.FC = () => {
   const [holdBefore, setHoldBefore] = useState<boolean>(false);
   const [showHandles, setShowHandles] = useState<boolean>(false);
   const [qrModalOpen, setQrModalOpen] = useState<boolean>(false);
+  const [ordersModalOpen, setOrdersModalOpen] = useState<boolean>(false);
   const [shopModalOpen, setShopModalOpen] = useState<boolean>(false);
+  const [orders, setOrders] = useState<PrintOrder[]>([]);
+  const [ordersLoading, setOrdersLoading] = useState<boolean>(false);
+  const [ordersError, setOrdersError] = useState<string | null>(null);
+  const ordersInitializedRef = useRef<boolean>(false);
+  const knownReadyOrderIdsRef = useRef<Set<string>>(new Set());
   const [autoDetectMode, setAutoDetectMode] = useState<boolean>(true);
   const [printerProfiles, setPrinterProfiles] = useState<PrinterProfile[]>([]);
   const [activeProfileId, setActiveProfileId] = useState<string | null>(null);
@@ -118,6 +145,7 @@ const CounterWorkspace: React.FC = () => {
     passport8up: 40,
     photo4x6: 30,
     portalExport: 10,
+    collage: 40,
   });
   const [pinRequired, setPinRequired] = useState<boolean>(false);
   const [pinSource, setPinSource] = useState<'env' | 'ui' | 'none'>('none');
@@ -314,6 +342,59 @@ const CounterWorkspace: React.FC = () => {
       // Non-blocking if shop endpoints are temporarily unavailable
     }
   }, []);
+
+  const refreshOrders = useCallback(
+    async (opts?: { silent?: boolean }) => {
+      if (!opts?.silent) {
+        setOrdersLoading(true);
+      }
+      setOrdersError(null);
+      try {
+        const list = await fetchShopOrders();
+        const readyIds = new Set(
+          list.filter((o) => o.status === 'ready').map((o) => o.id)
+        );
+        if (ordersInitializedRef.current) {
+          const newOrders = list.filter(
+            (o) => o.status === 'ready' && !knownReadyOrderIdsRef.current.has(o.id)
+          );
+          if (newOrders.length > 0) {
+            const first = newOrders[0];
+            showToast(
+              newOrders.length === 1
+                ? `New order ${first.tokenLabel} ready (${first.itemCount} file${first.itemCount === 1 ? '' : 's'})`
+                : `${newOrders.length} new customer orders ready in Orders queue`
+            );
+          }
+        } else {
+          ordersInitializedRef.current = true;
+        }
+        knownReadyOrderIdsRef.current = readyIds;
+        setOrders(list);
+      } catch (err) {
+        if (!opts?.silent) {
+          setOrdersError(
+            err instanceof Error ? err.message : 'Failed to load incoming orders'
+          );
+        }
+      } finally {
+        if (!opts?.silent) {
+          setOrdersLoading(false);
+        }
+      }
+    },
+    [showToast]
+  );
+
+  // Poll incoming customer orders every 8s when unlocked
+  useEffect(() => {
+    if (!pinUnlocked) return;
+    refreshOrders({ silent: true });
+    const interval = setInterval(() => {
+      refreshOrders({ silent: true });
+    }, 8000);
+    return () => clearInterval(interval);
+  }, [pinUnlocked, refreshOrders]);
 
   useEffect(() => {
     let cancelled = false;
@@ -958,7 +1039,7 @@ const CounterWorkspace: React.FC = () => {
 
       let itemIds: string[] = [];
 
-      if (format === 'batch-pdf') {
+      if (format === 'batch-pdf' || preset === 'collage') {
         itemIds = items.map((i) => i.itemId);
       } else if (preset === 'aadhaar-pan-a4') {
         itemIds = items.slice(0, 4).map((i) => i.itemId);
@@ -993,6 +1074,7 @@ const CounterWorkspace: React.FC = () => {
         cutMarks: sheet.cutMarks,
         borderless: sheet.borderless,
         fitMode: sheet.fitMode,
+        collage: preset === 'collage' ? sheet.collage : undefined,
         format,
         itemIds,
         printerProfileId: activeProfile?.id,
@@ -1068,6 +1150,12 @@ const CounterWorkspace: React.FC = () => {
     sheet.cutMarks,
     sheet.borderless,
     sheet.fitMode,
+    sheet.collage?.template,
+    sheet.collage?.orientation,
+    sheet.collage?.gapMm,
+    sheet.collage?.bgColor,
+    sheet.collage?.fitMode,
+    job?.items.length,
     activeItem?.itemId,
     activeItem?.processedProxyUrl,
     slotSignature,
@@ -1322,9 +1410,11 @@ const CounterWorkspace: React.FC = () => {
         const idsToProcess =
           presetId === 'aadhaar-pan-a4'
             ? currentItems.slice(0, 4).map((i) => i.itemId)
-            : isMultiDual
-              ? currentItems.slice(0, 2).map((i) => i.itemId)
-              : [activeItem.itemId];
+            : presetId === 'collage'
+              ? currentItems.map((i) => i.itemId)
+              : isMultiDual
+                ? currentItems.slice(0, 2).map((i) => i.itemId)
+                : [activeItem.itemId];
 
         const recipeByItemId = new Map<string, PipelineRecipe>();
         for (const it of currentItems) {
@@ -2038,6 +2128,116 @@ const CounterWorkspace: React.FC = () => {
     [buildSheetPayload, refreshShopData, sheet.paper, showToast]
   );
 
+  // Incoming Customer Orders Queue actions
+  const handleOpenOrder = useCallback(
+    async (order: PrintOrder) => {
+      const loaded = await getJob(order.jobId);
+      const rawCfg =
+        order.config && typeof order.config === 'object' ? order.config : {};
+      const nextPreset: PresetId = order.preset;
+      const passportSize =
+        rawCfg.passportSize === '2x2in' || rawCfg.passportSize === '35x45mm'
+          ? rawCfg.passportSize
+          : sheet.passportSize;
+      const presetCfg = getPresetConfig(nextPreset, passportSize);
+      const nextCollage =
+        rawCfg.collage && typeof rawCfg.collage === 'object'
+          ? (rawCfg.collage as CollageOptions)
+          : presetCfg.sheet.collage;
+      const nextSheet: SheetConfig = {
+        ...presetCfg.sheet,
+        paper: order.paper || presetCfg.sheet.paper,
+        copies: ([1, 2, 4, 6, 8, 9].includes(order.copies)
+          ? order.copies
+          : presetCfg.sheet.copies) as SheetConfig['copies'],
+        passportSize,
+        fitMode:
+          rawCfg.fitMode === 'fit' || rawCfg.fitMode === 'fill'
+            ? rawCfg.fitMode
+            : presetCfg.sheet.fitMode,
+        cutMarks:
+          typeof rawCfg.cutMarks === 'boolean'
+            ? rawCfg.cutMarks
+            : presetCfg.sheet.cutMarks,
+        borderless:
+          typeof rawCfg.borderless === 'boolean'
+            ? rawCfg.borderless
+            : presetCfg.sheet.borderless,
+        marginMm:
+          typeof rawCfg.marginMm === 'number'
+            ? rawCfg.marginMm
+            : presetCfg.sheet.marginMm,
+        collage: nextCollage,
+      };
+      for (const it of loaded.items) {
+        if (it.processedProxyUrl) {
+          autoProcessedIdsRef.current.add(it.itemId);
+        }
+      }
+      const ttl = loaded.ttlSecondsRemaining ?? loaded.ttlSeconds ?? 1800;
+      const firstItemId = loaded.items[0]?.itemId ?? null;
+      const tabId = activeTabIdRef.current;
+
+      setTabs((prev) =>
+        prev.map((t) =>
+          t.id === tabId
+            ? {
+                ...t,
+                label: order.tokenLabel,
+                job: loaded,
+                ttlRemaining: ttl,
+                activeItemId: firstItemId,
+                baseMode: presetCfg.mode,
+                preset: nextPreset,
+                sheet: nextSheet,
+                aiStatusText: `Order ${order.tokenLabel} loaded`,
+                manualModeLocked: true,
+              }
+            : t
+        )
+      );
+      setJob(loaded);
+      setTtlRemaining(ttl);
+      setActiveItemId(firstItemId);
+      setBaseMode(presetCfg.mode);
+      setPreset(nextPreset);
+      setSheet(nextSheet);
+      setAiStatusText(`Order ${order.tokenLabel} loaded`);
+      manualModeLockedRef.current = true;
+      setShowHandles(false);
+      setHoldBefore(false);
+      setSplitCompare(false);
+      setViewMode('sheet');
+      setOrdersModalOpen(false);
+      showToast(`Opened order ${order.tokenLabel} (${loaded.items.length} file(s))`);
+    },
+    [sheet.passportSize, showToast]
+  );
+
+  const handleMarkOrderPrinted = useCallback(
+    async (order: PrintOrder) => {
+      const updated = await updateShopOrderStatus(order.id, 'printed');
+      setOrders((prev) => prev.map((o) => (o.id === order.id ? updated : o)));
+      knownReadyOrderIdsRef.current.delete(order.id);
+      showToast(`Marked order ${order.tokenLabel} as Printed`);
+    },
+    [showToast]
+  );
+
+  const handleWipeOrder = useCallback(
+    async (order: PrintOrder) => {
+      await wipeJob(order.jobId);
+      const updated = await updateShopOrderStatus(order.id, 'wiped');
+      setOrders((prev) => prev.map((o) => (o.id === order.id ? updated : o)));
+      knownReadyOrderIdsRef.current.delete(order.id);
+      if (jobRef.current?.jobId === order.jobId) {
+        await initNewJob(activeTabIdRef.current);
+      }
+      showToast(`Wiped files for order ${order.tokenLabel}`);
+    },
+    [initNewJob, showToast]
+  );
+
   // End & Wipe
   const handleEndAndWipe = useCallback(async () => {
     const currentJob = jobRef.current;
@@ -2072,7 +2272,7 @@ const CounterWorkspace: React.FC = () => {
   // Keyboard Shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (shopModalOpen || qrModalOpen || (pinRequired && !pinUnlocked)) return;
+      if (shopModalOpen || qrModalOpen || ordersModalOpen || (pinRequired && !pinUnlocked)) return;
 
       const target = e.target as HTMLElement | null;
       const isTextInput =
@@ -2184,6 +2384,7 @@ const CounterWorkspace: React.FC = () => {
     handleUpdateRecipe,
     pinRequired,
     pinUnlocked,
+    ordersModalOpen,
     qrModalOpen,
     shopModalOpen,
   ]);
@@ -2226,12 +2427,17 @@ const CounterWorkspace: React.FC = () => {
         splitCompare={splitCompare}
         autoDetectMode={autoDetectMode}
         sheetsPrintedToday={shopStats.sheetsPrintedToday}
+        readyOrderCount={orders.filter((o) => o.status === 'ready').length}
         scanning={scanning}
         onOpenFiles={() => fileInputRef.current?.click()}
         onPasteClipboard={handlePasteButton}
         onOpenQrModal={() => setQrModalOpen(true)}
         onScanWia={handleScanWia}
         onToggleAutoDetect={() => setAutoDetectMode((v) => !v)}
+        onOpenOrdersModal={() => {
+          setOrdersModalOpen(true);
+          refreshOrders();
+        }}
         onOpenShopDashboard={() => {
           refreshShopData();
           setShopModalOpen(true);
@@ -2340,6 +2546,21 @@ const CounterWorkspace: React.FC = () => {
       {/* QR Upload Modal */}
       {qrModalOpen && job && (
         <QrUploadModal job={job} onClose={() => setQrModalOpen(false)} />
+      )}
+
+      {/* Customer Orders Queue Modal */}
+      {ordersModalOpen && (
+        <OrdersQueueModal
+          orders={orders}
+          loading={ordersLoading}
+          error={ordersError}
+          currency={shopPricing.currency}
+          onRefresh={() => refreshOrders()}
+          onOpenOrder={handleOpenOrder}
+          onMarkPrinted={handleMarkOrderPrinted}
+          onWipeOrder={handleWipeOrder}
+          onClose={() => setOrdersModalOpen(false)}
+        />
       )}
 
       {/* Shop Counter Dashboard & Printer Profiles Modal */}

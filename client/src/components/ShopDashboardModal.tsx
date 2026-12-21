@@ -500,6 +500,7 @@ export const ShopDashboardModal: React.FC<ShopDashboardModalProps> = ({
                   { key: 'aadhaarPan', label: 'Aadhaar+PAN' },
                   { key: 'passport8up', label: 'Passport 8x' },
                   { key: 'photo4x6', label: 'Photo 4x6' },
+                  { key: 'collage', label: 'Collage' },
                   { key: 'portalExport', label: 'Portal KB' },
                 ] as Array<{ key: keyof Omit<ShopPricing, 'currency'>; label: string }>
               ).map(({ key, label }) => (
@@ -511,7 +512,7 @@ export const ShopDashboardModal: React.FC<ShopDashboardModalProps> = ({
                     type="number"
                     min={0}
                     max={10000}
-                    value={draftPricing[key]}
+                    value={draftPricing[key] ?? (key === 'collage' ? 40 : 0)}
                     onChange={(e) =>
                       setDraftPricing((prev) => ({
                         ...prev,

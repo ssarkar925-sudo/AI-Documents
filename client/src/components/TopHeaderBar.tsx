@@ -1,6 +1,7 @@
 import React from 'react';
 import {
   BarChart3,
+  ClipboardList,
   ClipboardPaste,
   Columns2,
   FolderOpen,
@@ -21,12 +22,14 @@ interface TopHeaderBarProps {
   splitCompare: boolean;
   autoDetectMode: boolean;
   sheetsPrintedToday: number;
+  readyOrderCount: number;
   scanning: boolean;
   onOpenFiles: () => void;
   onPasteClipboard: () => void;
   onOpenQrModal: () => void;
   onScanWia: () => void;
   onToggleAutoDetect: () => void;
+  onOpenOrdersModal: () => void;
   onOpenShopDashboard: () => void;
   onChangeMode: (mode: BaseMode) => void;
   onToggleSplitCompare: () => void;
@@ -48,12 +51,14 @@ export const TopHeaderBar: React.FC<TopHeaderBarProps> = ({
   splitCompare,
   autoDetectMode,
   sheetsPrintedToday,
+  readyOrderCount,
   scanning,
   onOpenFiles,
   onPasteClipboard,
   onOpenQrModal,
   onScanWia,
   onToggleAutoDetect,
+  onOpenOrdersModal,
   onOpenShopDashboard,
   onChangeMode,
   onToggleSplitCompare,
@@ -211,8 +216,27 @@ export const TopHeaderBar: React.FC<TopHeaderBarProps> = ({
         </a>
       </div>
 
-      {/* Right: Shop Stats + End & Wipe */}
+      {/* Right: Orders Queue + Shop Stats + End & Wipe */}
       <div className="flex items-center gap-1 shrink-0 whitespace-nowrap">
+        <button
+          type="button"
+          onClick={onOpenOrdersModal}
+          className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md border transition-colors ${
+            readyOrderCount > 0
+              ? 'bg-[#EFF6FF] hover:bg-[#DBEAFE] text-[#1D4ED8] border-[#BFDBFE]'
+              : 'bg-[#F8FAFC] hover:bg-[#F1F5F9] text-[#0F172A] border-[#E2E8F0]'
+          }`}
+          title="Incoming Customer Orders Queue"
+        >
+          <ClipboardList className="w-3.5 h-3.5 text-[#2563EB]" />
+          <span className="hidden 2xl:inline">Orders</span>
+          {readyOrderCount > 0 && (
+            <span className="inline-flex items-center justify-center min-w-[16px] h-4 px-1 rounded-full bg-[#2563EB] text-white font-mono text-[10px] font-bold">
+              {readyOrderCount}
+            </span>
+          )}
+        </button>
+
         <button
           type="button"
           onClick={onOpenShopDashboard}

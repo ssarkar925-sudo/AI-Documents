@@ -9,9 +9,31 @@ export const PresetIdSchema = z.enum([
   'passport-bg-4x6',
   'aadhaar-pan-a4',
   'photo-4x6',
+  'collage',
   'custom',
 ]);
 export type PresetId = z.infer<typeof PresetIdSchema>;
+
+export const CollageTemplateSchema = z.enum([
+  '2-up',
+  '3-hero',
+  '4-grid',
+  '6-grid',
+  '9-grid',
+  'strip-4',
+  'polaroid-4',
+]);
+export type CollageTemplate = z.infer<typeof CollageTemplateSchema>;
+
+export const CollageOptionsSchema = z.object({
+  template: CollageTemplateSchema.default('4-grid'),
+  orientation: z.enum(['portrait', 'landscape']).default('portrait'),
+  gapMm: z.number().min(0).max(10).default(3),
+  bgColor: z.enum(['#FFFFFF', '#FDF8F0', '#F1F5F9']).default('#FFFFFF'),
+  fitMode: z.enum(['fit', 'fill']).default('fill'),
+});
+export type CollageOptions = z.infer<typeof CollageOptionsSchema>;
+export type CollageOptionsInput = z.input<typeof CollageOptionsSchema>;
 
 export const PaperSizeSchema = z.enum(['A4', '4x6', '5x7', 'Letter']);
 export type PaperSize = z.infer<typeof PaperSizeSchema>;
@@ -113,6 +135,7 @@ export const RenderSheetRequestSchema = z.object({
   printerProfileId: z.string().optional(),
   targetWidthMm: z.number().min(5).max(300).optional(),
   targetHeightMm: z.number().min(5).max(400).optional(),
+  collage: CollageOptionsSchema.optional(),
 });
 export type RenderSheetRequest = z.infer<typeof RenderSheetRequestSchema>;
 export type RenderSheetRequestInput = z.input<typeof RenderSheetRequestSchema>;
@@ -146,6 +169,7 @@ export const ShopPricingSchema = z.object({
   aadhaarPan: z.number().min(0).max(10000).default(20),
   passport8up: z.number().min(0).max(10000).default(40),
   photo4x6: z.number().min(0).max(10000).default(30),
+  collage: z.number().min(0).max(10000).default(40),
   portalExport: z.number().min(0).max(10000).default(10),
 });
 export const ShopPricingPatchSchema = z.object({
@@ -156,9 +180,62 @@ export const ShopPricingPatchSchema = z.object({
   aadhaarPan: z.number().min(0).max(10000).optional(),
   passport8up: z.number().min(0).max(10000).optional(),
   photo4x6: z.number().min(0).max(10000).optional(),
+  collage: z.number().min(0).max(10000).optional(),
   portalExport: z.number().min(0).max(10000).optional(),
 });
 export type ShopPricing = z.infer<typeof ShopPricingSchema>;
+
+export const PrintOrderStatusSchema = z.enum(['ready', 'printed', 'wiped']);
+export type PrintOrderStatus = z.infer<typeof PrintOrderStatusSchema>;
+
+export const SubmitOrderRequestSchema = z.object({
+  preset: PresetIdSchema.default('doc-clean-a4'),
+  paper: PaperSizeSchema.default('A4'),
+  copies: z.number().int().min(1).max(50).default(1),
+  passportSize: z.enum(['35x45mm', '2x2in']).optional(),
+  fitMode: z.enum(['fit', 'fill']).optional(),
+  cutMarks: z.boolean().optional(),
+  borderless: z.boolean().optional(),
+  marginMm: z.number().min(0).max(25).optional(),
+  collage: CollageOptionsSchema.optional(),
+  itemIds: z.array(z.string().min(1)).optional(),
+  customerName: z.string().trim().max(80).optional(),
+  note: z.string().trim().max(240).optional(),
+});
+export type SubmitOrderRequest = z.infer<typeof SubmitOrderRequestSchema>;
+
+export const UpdateOrderStatusSchema = z.object({
+  status: PrintOrderStatusSchema,
+});
+
+export interface PrintOrderConfig {
+  passportSize?: '35x45mm' | '2x2in';
+  fitMode?: 'fit' | 'fill';
+  cutMarks?: boolean;
+  borderless?: boolean;
+  marginMm?: number;
+  collage?: CollageOptions;
+  itemIds?: string[];
+}
+
+export interface PrintOrder {
+  id: string;
+  tokenNumber: number;
+  tokenLabel: string;
+  date: string;
+  jobId: string;
+  preset: PresetId;
+  paper: PaperSize;
+  copies: number;
+  itemCount: number;
+  estimatedTotal: number;
+  customerName?: string;
+  note?: string;
+  config: PrintOrderConfig;
+  status: PrintOrderStatus;
+  createdAt: string;
+  updatedAt: string;
+}
 
 export interface ShopStats {
   date: string;

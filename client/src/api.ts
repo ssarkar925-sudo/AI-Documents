@@ -1,12 +1,17 @@
 import {
+  CollageOptions,
   HealthStatus,
   JobInfo,
   JobItem,
+  PaperSize,
+  PassportSize,
   PipelineRecipe,
   PortalExportResult,
   PresetId,
   PrinterProfile,
+  PrintOrder,
   ProcessResponse,
+  PublicShopInfo,
   RenderSheetPayload,
   SampleType,
   ShopPricing,
@@ -41,6 +46,13 @@ function apiMediaUrl(path: string, jobId?: string): string {
   const pin = API_BASE ? getApiShopPin() : '';
   if (!pin || /[?&]pin=/.test(resolved)) return resolved;
   return `${resolved}${resolved.includes('?') ? '&' : '?'}pin=${encodeURIComponent(pin)}`;
+}
+
+export function registerJobToken(jobId: string, jobToken?: string): void {
+  if (!jobId) return;
+  if (jobToken) {
+    activeJobTokens.set(jobId, jobToken);
+  }
 }
 
 export function clearAuthSession(): void {
@@ -85,6 +97,23 @@ function apiFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Res
     headers.set('x-shop-pin', pin);
   }
   return fetch(target, { ...init, headers });
+}
+
+function jobAuthFetch(
+  path: string,
+  init: RequestInit = {},
+  token?: string
+): Promise<Response> {
+  if (!token) {
+    return apiFetch(path, init);
+  }
+  const sep = path.includes('?') ? '&' : '?';
+  const withToken = /[?&]token=/.test(path)
+    ? path
+    : `${path}${sep}token=${encodeURIComponent(token)}`;
+  const headers = new Headers(init.headers ?? {});
+  headers.set('x-job-token', token);
+  return fetch(apiUrl(withToken), { ...init, headers });
 }
 
 export function normalizeItem(jobId: string, raw: Record<string, unknown>): JobItem {
@@ -205,16 +234,19 @@ export async function createJob(): Promise<JobInfo> {
   };
 }
 
-export async function getJob(jobId: string): Promise<JobInfo> {
-  const res = await apiFetch(`/api/jobs/${encodeURIComponent(jobId)}`);
+export async function getJob(jobId: string, token?: string): Promise<JobInfo> {
+  if (token) {
+    registerJobToken(jobId, token);
+  }
+  const res = await jobAuthFetch(`/api/jobs/${encodeURIComponent(jobId)}`, {}, token);
   if (!res.ok) {
     throw new Error(`Failed to load job (${res.status})`);
   }
   const data = await res.json();
   const resolvedId = String(data.jobId ?? jobId);
-  const jobToken = typeof data.jobToken === 'string' ? data.jobToken : undefined;
+  const jobToken = typeof data.jobToken === 'string' ? data.jobToken : token;
   if (jobToken) {
-    activeJobTokens.set(resolvedId, jobToken);
+    registerJobToken(resolvedId, jobToken);
   }
   return {
     jobId: resolvedId,
@@ -361,14 +393,19 @@ export async function processJobItems(
   preset: PresetId,
   recipe: PipelineRecipe,
   passportSize?: '35x45mm' | '2x2in',
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  token?: string
 ): Promise<ProcessResponse> {
-  const res = await apiFetch(`/api/jobs/${encodeURIComponent(jobId)}/process`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ itemIds, preset, recipe, passportSize }),
-    signal,
-  });
+  const res = await jobAuthFetch(
+    `/api/jobs/${encodeURIComponent(jobId)}/process`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ itemIds, preset, recipe, passportSize }),
+      signal,
+    },
+    token
+  );
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
     throw new Error(errText || `Cloud AI processing failed (${res.status})`);
@@ -379,25 +416,32 @@ export async function processJobItems(
 export async function updateItemSlot(
   jobId: string,
   itemId: string,
-  slot: SlotType | null
+  slot: SlotType | null,
+  token?: string
 ): Promise<void> {
-  const res = await apiFetch(
+  const res = await jobAuthFetch(
     `/api/jobs/${encodeURIComponent(jobId)}/items/${encodeURIComponent(itemId)}`,
     {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ slot }),
-    }
+    },
+    token
   );
   if (!res.ok) {
     throw new Error(`Failed to update item slot (${res.status})`);
   }
 }
 
-export async function removeJobItem(jobId: string, itemId: string): Promise<void> {
-  const res = await apiFetch(
+export async function removeJobItem(
+  jobId: string,
+  itemId: string,
+  token?: string
+): Promise<void> {
+  const res = await jobAuthFetch(
     `/api/jobs/${encodeURIComponent(jobId)}/items/${encodeURIComponent(itemId)}`,
-    { method: 'DELETE' }
+    { method: 'DELETE' },
+    token
   );
   if (!res.ok && res.status !== 404) {
     throw new Error(`Failed to remove item (${res.status})`);
@@ -407,14 +451,19 @@ export async function removeJobItem(jobId: string, itemId: string): Promise<void
 export async function renderSheetBlob(
   jobId: string,
   payload: RenderSheetPayload,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  token?: string
 ): Promise<Blob> {
-  const res = await apiFetch(`/api/jobs/${encodeURIComponent(jobId)}/render-sheet`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-    signal,
-  });
+  const res = await jobAuthFetch(
+    `/api/jobs/${encodeURIComponent(jobId)}/render-sheet`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal,
+    },
+    token
+  );
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
     throw new Error(errText || `Sheet render failed (${res.status})`);
@@ -453,12 +502,13 @@ export async function portalExportItem(
 
 export function subscribeJobEvents(
   jobId: string,
-  onUploadEvent: () => void
+  onUploadEvent: () => void,
+  token?: string
 ): () => void {
   if (typeof EventSource === 'undefined') {
     return () => {};
   }
-  const jobToken = activeJobTokens.get(jobId);
+  const jobToken = token || activeJobTokens.get(jobId);
   const pin = getApiShopPin();
   const qs = jobToken
     ? `?token=${encodeURIComponent(jobToken)}`
@@ -733,4 +783,119 @@ export async function updateCounterPin(
     pinRequired: Boolean(data.pinRequired),
     pinSource: data.pinSource === 'env' || data.pinSource === 'ui' ? data.pinSource : 'none',
   };
+}
+
+export interface SubmitCustomerOrderPayload {
+  preset: PresetId;
+  paper: PaperSize;
+  copies: number;
+  passportSize?: PassportSize;
+  fitMode?: 'fit' | 'fill';
+  cutMarks?: boolean;
+  borderless?: boolean;
+  marginMm?: number;
+  collage?: CollageOptions;
+  itemIds?: string[];
+  customerName?: string;
+  note?: string;
+}
+
+export async function fetchPublicShopInfo(): Promise<PublicShopInfo> {
+  const res = await fetch(apiUrl('/api/public/shop-info'));
+  if (!res.ok) {
+    throw new Error(`Failed to load shop info (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function startPublicOrder(): Promise<{
+  jobId: string;
+  jobToken: string;
+  expiresAt: string;
+  ttlSeconds: number;
+  shopName: string;
+  pricing: ShopPricing;
+}> {
+  const res = await fetch(apiUrl('/api/public/orders/start'), {
+    method: 'POST',
+  });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(String(data.error || `Failed to start order (${res.status})`));
+  }
+  const data = await res.json();
+  if (data.jobId && data.jobToken) {
+    registerJobToken(String(data.jobId), String(data.jobToken));
+  }
+  return {
+    jobId: String(data.jobId),
+    jobToken: String(data.jobToken ?? ''),
+    expiresAt: String(data.expiresAt ?? new Date(Date.now() + 30 * 60_000).toISOString()),
+    ttlSeconds: Number(data.ttlSeconds ?? 1800),
+    shopName: String(data.shopName ?? 'DocPrint Studio'),
+    pricing: data.pricing,
+  };
+}
+
+export async function submitCustomerOrder(
+  jobId: string,
+  payload: SubmitCustomerOrderPayload,
+  token?: string
+): Promise<PrintOrder> {
+  const res = await jobAuthFetch(
+    `/api/jobs/${encodeURIComponent(jobId)}/submit`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
+    token
+  );
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(String(data.error || `Failed to submit order (${res.status})`));
+  }
+  return data.order ?? data;
+}
+
+export async function fetchShopOrders(): Promise<PrintOrder[]> {
+  const res = await apiFetch('/api/shop/orders');
+  if (!res.ok) {
+    throw new Error(`Failed to fetch orders (${res.status})`);
+  }
+  const data = await res.json();
+  return Array.isArray(data.orders) ? data.orders : Array.isArray(data) ? data : [];
+}
+
+export async function updateShopOrderStatus(
+  orderId: string,
+  status: PrintOrder['status']
+): Promise<PrintOrder> {
+  const res = await apiFetch(`/api/shop/orders/${encodeURIComponent(orderId)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ status }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(String(data.error || `Failed to update order (${res.status})`));
+  }
+  return data.order ?? data;
+}
+
+export function getStandeePdfUrl(baseUrl?: string): string {
+  const origin = baseUrl || (typeof window !== 'undefined' ? window.location.origin : '');
+  const qs = origin ? `?baseUrl=${encodeURIComponent(origin)}` : '';
+  return apiUrl(`/api/shop/standee.pdf${qs}`);
+}
+
+export async function fetchStandeeBlob(baseUrl?: string): Promise<Blob> {
+  const origin = baseUrl || (typeof window !== 'undefined' ? window.location.origin : '');
+  const qs = origin ? `?baseUrl=${encodeURIComponent(origin)}` : '';
+  const res = await apiFetch(`/api/shop/standee.pdf${qs}`);
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(errText || `Failed to generate standee PDF (${res.status})`);
+  }
+  return res.blob();
 }

@@ -2,6 +2,7 @@ import React from 'react';
 import { AlertCircle, ArrowUpDown, Check, CreditCard, FileDown, Loader2, RotateCcw, Sparkles } from 'lucide-react';
 import {
   AiBgReplace,
+  CollageOptions,
   DocOutputMode,
   FormalAttire,
   PageLayoutMode,
@@ -12,7 +13,7 @@ import {
   SheetConfig,
   WatermarkMode,
 } from '../types';
-import { PRESET_CATALOG } from '../presets';
+import { COLLAGE_TEMPLATES, PRESET_CATALOG } from '../presets';
 
 export interface PortalPresetOption {
   label: string;
@@ -109,7 +110,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                   active
                     ? 'bg-[#2563EB] text-white border-[#2563EB] shadow-sm'
                     : 'bg-[#F8FAFC] hover:bg-[#F1F5F9] text-[#0F172A] border-[#E2E8F0]'
-                } ${p.id === 'custom' ? 'col-span-2' : ''}`}
+                }`}
               >
                 <span className="text-xs font-semibold truncate">{p.shortLabel}</span>
                 {p.shortcut && (
@@ -246,6 +247,148 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
             </div>
           </div>
         )}
+
+        {/* Collage Layout Controls */}
+        {preset === 'collage' && (() => {
+          const collage: CollageOptions = sheet.collage ?? {
+            template: '4-grid',
+            orientation: 'portrait',
+            gapMm: 3,
+            bgColor: '#FFFFFF',
+            fitMode: 'fill',
+          };
+          const updateCollage = (patch: Partial<CollageOptions>) =>
+            onUpdateSheet({ collage: { ...collage, ...patch } });
+          return (
+            <div className="mt-2.5 p-2.5 rounded-md bg-[#F8FAFC] border border-[#E2E8F0] space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-semibold text-[#0F172A]">
+                  Collage Template
+                </span>
+                <span className="text-[10px] font-mono text-[#475569]">
+                  {COLLAGE_TEMPLATES.find((t) => t.id === collage.template)?.cellCount ?? 4} photos
+                </span>
+              </div>
+              <div className="grid grid-cols-4 gap-1">
+                {COLLAGE_TEMPLATES.map((tpl) => {
+                  const active = collage.template === tpl.id;
+                  return (
+                    <button
+                      key={tpl.id}
+                      type="button"
+                      title={tpl.desc}
+                      onClick={() => updateCollage({ template: tpl.id })}
+                      className={`py-1 px-1 rounded text-[10px] font-semibold border transition-colors ${
+                        active
+                          ? 'bg-[#2563EB] text-white border-[#2563EB]'
+                          : 'bg-[#FFFFFF] text-[#475569] border-[#E2E8F0] hover:bg-[#F1F5F9]'
+                      }`}
+                    >
+                      {tpl.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="grid grid-cols-2 gap-1.5 pt-1 border-t border-[#E2E8F0]">
+                <div>
+                  <span className="block text-[10px] font-semibold text-[#475569] mb-1">
+                    Orientation
+                  </span>
+                  <div className="grid grid-cols-2 gap-0.5 bg-[#FFFFFF] p-0.5 rounded border border-[#E2E8F0]">
+                    {(['portrait', 'landscape'] as const).map((ori) => (
+                      <button
+                        key={ori}
+                        type="button"
+                        onClick={() => updateCollage({ orientation: ori })}
+                        className={`py-1 rounded text-[10px] font-semibold capitalize transition-colors ${
+                          collage.orientation === ori
+                            ? 'bg-[#2563EB] text-white'
+                            : 'text-[#475569] hover:bg-[#F1F5F9]'
+                        }`}
+                      >
+                        {ori === 'portrait' ? 'Portrait' : 'Land.'}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <span className="block text-[10px] font-semibold text-[#475569] mb-1">
+                    Photo Fit
+                  </span>
+                  <div className="grid grid-cols-2 gap-0.5 bg-[#FFFFFF] p-0.5 rounded border border-[#E2E8F0]">
+                    {(['fit', 'fill'] as const).map((fm) => (
+                      <button
+                        key={fm}
+                        type="button"
+                        onClick={() => updateCollage({ fitMode: fm })}
+                        className={`py-1 rounded text-[10px] font-semibold capitalize transition-colors ${
+                          collage.fitMode === fm
+                            ? 'bg-[#2563EB] text-white'
+                            : 'text-[#475569] hover:bg-[#F1F5F9]'
+                        }`}
+                      >
+                        {fm}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between text-[10px] mb-1">
+                  <span className="font-semibold text-[#475569]">Gap</span>
+                  <span className="font-mono text-[#0F172A]">{collage.gapMm} mm</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={8}
+                  step={0.5}
+                  value={collage.gapMm}
+                  onChange={(e) => updateCollage({ gapMm: Number(e.target.value) })}
+                  className="studio-slider w-full"
+                />
+              </div>
+
+              <div>
+                <span className="block text-[10px] font-semibold text-[#475569] mb-1">
+                  Background
+                </span>
+                <div className="grid grid-cols-3 gap-1">
+                  {(
+                    [
+                      { value: '#FFFFFF', label: 'White' },
+                      { value: '#FDF8F0', label: 'Cream' },
+                      { value: '#F1F5F9', label: 'Light Gray' },
+                    ] as Array<{ value: CollageOptions['bgColor']; label: string }>
+                  ).map((bg) => {
+                    const active = collage.bgColor === bg.value;
+                    return (
+                      <button
+                        key={bg.value}
+                        type="button"
+                        onClick={() => updateCollage({ bgColor: bg.value })}
+                        className={`inline-flex items-center justify-center gap-1 py-1 px-1 rounded text-[10px] font-semibold border transition-colors ${
+                          active
+                            ? 'bg-[#EFF6FF] border-[#2563EB] text-[#1D4ED8]'
+                            : 'bg-[#FFFFFF] border-[#E2E8F0] text-[#475569] hover:bg-[#F1F5F9]'
+                        }`}
+                      >
+                        <span
+                          className="w-2.5 h-2.5 rounded-full border border-[#CBD5E1] shrink-0"
+                          style={{ backgroundColor: bg.value }}
+                        />
+                        <span className="truncate">{bg.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          );
+        })()}
 
         {/* Aadhaar Card Only (CR80) Toggle for ID workflows */}
         {(recipe.mode === 'id' ||

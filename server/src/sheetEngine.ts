@@ -1,8 +1,10 @@
 import fs from 'node:fs/promises';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
+import QRCode from 'qrcode';
 import sharp from 'sharp';
 import {
   HttpError,
+  type CollageTemplate,
   type JobItem,
   type JobRecord,
   type PaperSize,
@@ -95,6 +97,12 @@ export interface PlacedCell {
   hPt: number;
   fitMode: 'fit' | 'fill';
   bleedMm: number;
+  polaroidCard?: {
+    xMm: number;
+    yMm: number;
+    wMm: number;
+    hMm: number;
+  };
 }
 
 export interface SheetLayoutPlan {
@@ -111,9 +119,135 @@ export interface SheetLayoutPlan {
   bleedMm: number;
   cutMarks: boolean;
   borderless: boolean;
+  bgColor?: string;
   offsetXmm: number;
   offsetYmm: number;
   cells: PlacedCell[];
+}
+
+function hexToRgb255(hex?: string): { r: number; g: number; b: number } {
+  const clean = (hex || '#FFFFFF').replace('#', '').trim();
+  if (/^[0-9a-fA-F]{6}$/.test(clean)) {
+    return {
+      r: parseInt(clean.slice(0, 2), 16),
+      g: parseInt(clean.slice(2, 4), 16),
+      b: parseInt(clean.slice(4, 6), 16),
+    };
+  }
+  return { r: 255, g: 255, b: 255 };
+}
+
+function isNonWhiteBg(hex?: string): boolean {
+  const c = (hex || '#FFFFFF').trim().toUpperCase();
+  return c !== '#FFFFFF' && c !== '#FFF';
+}
+
+interface CollageSlot {
+  xMm: number;
+  yMm: number;
+  wMm: number;
+  hMm: number;
+  polaroidCard?: { xMm: number; yMm: number; wMm: number; hMm: number };
+}
+
+function computeCollageSlots(
+  template: CollageTemplate,
+  orientation: 'portrait' | 'landscape',
+  innerX: number,
+  innerY: number,
+  innerW: number,
+  innerH: number,
+  gapMm: number,
+): CollageSlot[] {
+  const gridSlots = (cols: number, rows: number, areaX = innerX, areaY = innerY, areaW = innerW, areaH = innerH): CollageSlot[] => {
+    const cellW = Math.max(1, (areaW - (cols - 1) * gapMm) / cols);
+    const cellH = Math.max(1, (areaH - (rows - 1) * gapMm) / rows);
+    const out: CollageSlot[] = [];
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        out.push({
+          xMm: areaX + c * (cellW + gapMm),
+          yMm: areaY + r * (cellH + gapMm),
+          wMm: cellW,
+          hMm: cellH,
+        });
+      }
+    }
+    return out;
+  };
+
+  switch (template) {
+    case '2-up':
+      return orientation === 'landscape' ? gridSlots(2, 1) : gridSlots(1, 2);
+
+    case '3-hero': {
+      if (orientation === 'landscape') {
+        const usableW = Math.max(2, innerW - gapMm);
+        const heroW = usableW * 0.58;
+        const sideW = usableW - heroW;
+        const halfH = Math.max(1, (innerH - gapMm) / 2);
+        return [
+          { xMm: innerX, yMm: innerY, wMm: heroW, hMm: innerH },
+          { xMm: innerX + heroW + gapMm, yMm: innerY, wMm: sideW, hMm: halfH },
+          { xMm: innerX + heroW + gapMm, yMm: innerY + halfH + gapMm, wMm: sideW, hMm: halfH },
+        ];
+      }
+      const usableH = Math.max(2, innerH - gapMm);
+      const heroH = usableH * 0.58;
+      const sideH = usableH - heroH;
+      const halfW = Math.max(1, (innerW - gapMm) / 2);
+      return [
+        { xMm: innerX, yMm: innerY, wMm: innerW, hMm: heroH },
+        { xMm: innerX, yMm: innerY + heroH + gapMm, wMm: halfW, hMm: sideH },
+        { xMm: innerX + halfW + gapMm, yMm: innerY + heroH + gapMm, wMm: halfW, hMm: sideH },
+      ];
+    }
+
+    case '6-grid':
+      return orientation === 'landscape' ? gridSlots(3, 2) : gridSlots(2, 3);
+
+    case '9-grid':
+      return gridSlots(3, 3);
+
+    case 'strip-4': {
+      if (orientation === 'landscape') {
+        const colW = Math.max(1, (innerW - 3 * gapMm) / 4);
+        const stripH = Math.min(innerH, colW * 1.45);
+        const stripY = innerY + (innerH - stripH) / 2;
+        return gridSlots(4, 1, innerX, stripY, innerW, stripH);
+      }
+      const rowH = Math.max(1, (innerH - 3 * gapMm) / 4);
+      const stripW = Math.min(innerW, rowH * 1.45);
+      const stripX = innerX + (innerW - stripW) / 2;
+      return gridSlots(1, 4, stripX, innerY, stripW, innerH);
+    }
+
+    case 'polaroid-4': {
+      const cards = gridSlots(2, 2);
+      return cards.map((card) => {
+        const pad = Math.min(card.wMm, card.hMm) * 0.065;
+        const bottomPad = pad * 3.0;
+        const innerPhotoW = Math.max(2, card.wMm - pad * 2);
+        const innerPhotoH = Math.max(2, card.hMm - pad - bottomPad);
+        return {
+          xMm: card.xMm + pad,
+          yMm: card.yMm + pad,
+          wMm: innerPhotoW,
+          hMm: innerPhotoH,
+          polaroidCard: {
+            xMm: card.xMm,
+            yMm: card.yMm,
+            wMm: card.wMm,
+            hMm: card.hMm,
+          },
+        };
+      });
+    }
+
+    case '4-grid':
+    default:
+      return gridSlots(2, 2);
+  }
 }
 
 function resolveGridDimensions(copies: number): { cols: number; rows: number } {
@@ -229,6 +363,15 @@ function applyPlanOffsets(
         yPx: mmToPx(ny),
         xPt: mmToPt(nx),
         yPt: mmToPt(ny),
+        ...(c.polaroidCard
+          ? {
+              polaroidCard: {
+                ...c.polaroidCard,
+                xMm: c.polaroidCard.xMm + offsetXmm,
+                yMm: c.polaroidCard.yMm + offsetYmm,
+              },
+            }
+          : {}),
       };
     }),
   };
@@ -627,6 +770,64 @@ function computeBaseSheetLayout(
     };
   }
 
+  // 3b. Photo Collage & Polaroid / Strip Templates (all 7 templates at exact 300 DPI)
+  if (preset === 'collage') {
+    const paper: PaperSize = req.paper ?? '4x6';
+    const spec = PAPER_SPECS[paper];
+    const collageOpts = req.collage;
+    const template: CollageTemplate = collageOpts?.template ?? '4-grid';
+    const orientation: 'portrait' | 'landscape' = collageOpts?.orientation ?? 'portrait';
+    const borderless = req.borderless ?? false;
+    const marginMm = borderless ? 0 : (req.marginMm ?? (paper === '4x6' || paper === '5x7' ? 4 : 5));
+    const gapMm = Math.max(0, Math.min(10, collageOpts?.gapMm ?? 3));
+    const bgColor = collageOpts?.bgColor ?? '#FFFFFF';
+    const fitMode = collageOpts?.fitMode ?? req.fitMode ?? 'fill';
+
+    const isLandscape = orientation === 'landscape';
+    const sheetW = isLandscape ? spec.heightMm : spec.widthMm;
+    const sheetH = isLandscape ? spec.widthMm : spec.heightMm;
+    const sheetPxW = isLandscape ? spec.heightPx : spec.widthPx;
+    const sheetPxH = isLandscape ? spec.widthPx : spec.heightPx;
+    const sheetPtW = isLandscape ? spec.heightPt : spec.widthPt;
+    const sheetPtH = isLandscape ? spec.widthPt : spec.heightPt;
+
+    const innerW = Math.max(10, sheetW - 2 * marginMm);
+    const innerH = Math.max(10, sheetH - 2 * marginMm);
+    const slots = computeCollageSlots(template, orientation, marginMm, marginMm, innerW, innerH, gapMm);
+
+    // Fill sequentially 0..items.length-1 so users see their exact collage; trailing slots remain empty cleanly.
+    const count = Math.min(slots.length, selectedItems.length);
+    const cells: PlacedCell[] = [];
+    for (let i = 0; i < count; i++) {
+      const slot = slots[i];
+      const cell = makeCell(selectedItems[i], slot.xMm, slot.yMm, slot.wMm, slot.hMm, fitMode, 0);
+      if (slot.polaroidCard) {
+        cell.polaroidCard = slot.polaroidCard;
+      }
+      cells.push(cell);
+    }
+
+    return {
+      preset: 'collage',
+      paper,
+      orientation,
+      sheetWidthMm: sheetW,
+      sheetHeightMm: sheetH,
+      sheetWidthPx: sheetPxW,
+      sheetHeightPx: sheetPxH,
+      sheetWidthPt: sheetPtW,
+      sheetHeightPt: sheetPtH,
+      marginMm,
+      bleedMm: 0,
+      cutMarks: req.cutMarks ?? false,
+      borderless,
+      bgColor,
+      offsetXmm: 0,
+      offsetYmm: 0,
+      cells,
+    };
+  }
+
   // 4. Doc Clean A4 / Doc Color A4 (Auto Single-Side vs Up & Down vs Side-by-Side)
   if (preset === 'doc-clean-a4' || preset === 'doc-color-a4') {
     const paper: PaperSize = req.paper ?? 'A4';
@@ -788,20 +989,21 @@ function computeBaseSheetLayout(
   };
 }
 
-async function prepareCellRaster(cell: PlacedCell): Promise<Buffer> {
+async function prepareCellRaster(cell: PlacedCell, bgColor = '#FFFFFF'): Promise<Buffer> {
   const srcPath = cell.item.processedPath ?? cell.item.originalPath;
   const srcBuf = await fs.readFile(srcPath);
   const bleedPx = mmToPx(cell.bleedMm);
-  const targetW = cell.wPx + bleedPx * 2;
-  const targetH = cell.hPx + bleedPx * 2;
+  const targetW = Math.max(1, cell.wPx + bleedPx * 2);
+  const targetH = Math.max(1, cell.hPx + bleedPx * 2);
+  const flattenBg = cell.polaroidCard ? '#FFFFFF' : bgColor;
 
   const resized = await sharp(srcBuf)
     .rotate()
     .toColorspace('srgb')
-    .flatten({ background: '#ffffff' })
+    .flatten({ background: flattenBg })
     .resize(targetW, targetH, {
       fit: cell.fitMode === 'fill' ? 'cover' : 'contain',
-      background: '#ffffff',
+      background: flattenBg,
     })
     .png()
     .toBuffer();
@@ -815,7 +1017,7 @@ export function buildCutMarksSvg(plan: SheetLayoutPlan): string {
   const lines: string[] = [];
 
   for (const c of plan.cells) {
-    const fitted = getFittedContentBoundsMm(c);
+    const fitted = c.polaroidCard ?? getFittedContentBoundsMm(c);
     const x1 = mmToPx(fitted.xMm);
     const y1 = mmToPx(fitted.yMm);
     const fwPx = mmToPx(fitted.wMm);
@@ -892,8 +1094,37 @@ async function appendPlanPageToPdf(
 ): Promise<void> {
   const page = pdfDoc.addPage([plan.sheetWidthPt, plan.sheetHeightPt]);
 
+  if (isNonWhiteBg(plan.bgColor)) {
+    const bg = hexToRgb255(plan.bgColor);
+    page.drawRectangle({
+      x: 0,
+      y: 0,
+      width: plan.sheetWidthPt,
+      height: plan.sheetHeightPt,
+      color: rgb(bg.r / 255, bg.g / 255, bg.b / 255),
+    });
+  }
+
   for (const cell of plan.cells) {
-    const key = `${cell.item.itemId}:${cell.wPx}x${cell.hPx}:${cell.fitMode}:${cell.bleedMm}`;
+    if (cell.polaroidCard) {
+      const pc = cell.polaroidCard;
+      const pcX = mmToPt(pc.xMm);
+      const pcW = mmToPt(pc.wMm);
+      const pcH = mmToPt(pc.hMm);
+      const pcY = plan.sheetHeightPt - mmToPt(pc.yMm) - pcH;
+      page.drawRectangle({
+        x: pcX,
+        y: pcY,
+        width: pcW,
+        height: pcH,
+        color: rgb(1, 1, 1),
+        borderColor: rgb(0.8, 0.84, 0.89),
+        borderWidth: 0.6,
+      });
+    }
+
+    const bgKey = cell.polaroidCard ? '#FFFFFF' : (plan.bgColor ?? '#FFFFFF');
+    const key = `${cell.item.itemId}:${cell.wPx}x${cell.hPx}:${cell.fitMode}:${cell.bleedMm}:${bgKey}`;
     let embedded = embeddedCache.get(key);
     if (!embedded) {
       const pngBuf = await getCellBuffer(cell);
@@ -919,7 +1150,7 @@ async function appendPlanPageToPdf(
     const thickness = 0.25;
 
     for (const cell of plan.cells) {
-      const fitted = getFittedContentBoundsMm(cell);
+      const fitted = cell.polaroidCard ?? getFittedContentBoundsMm(cell);
       const x1 = mmToPt(fitted.xMm);
       const x2 = mmToPt(fitted.xMm + fitted.wMm);
       const yTop = plan.sheetHeightPt - mmToPt(fitted.yMm);
@@ -960,7 +1191,11 @@ async function appendPlanPageToPdf(
         dashArray: [4, 4],
         color: markColor,
       });
-    } else if (plan.orientation === 'landscape' && plan.cells.length === 2) {
+    } else if (
+      plan.orientation === 'landscape' &&
+      plan.cells.length === 2 &&
+      plan.preset !== 'collage'
+    ) {
       const marginPt = mmToPt(plan.marginMm);
       const midX = plan.sheetWidthPt / 2 + mmToPt(plan.offsetXmm);
       page.drawLine({
@@ -986,7 +1221,9 @@ export async function renderSheetOutput(
 }> {
   const selectedItems =
     req.itemIds && req.itemIds.length > 0
-      ? job.items.filter((i) => req.itemIds!.includes(i.itemId))
+      ? req.itemIds
+          .map((id) => job.items.find((i) => i.itemId === id))
+          .filter((i): i is JobItem => Boolean(i))
       : job.items;
 
   if (selectedItems.length === 0) {
@@ -995,13 +1232,14 @@ export async function renderSheetOutput(
 
   const plan = computeSheetLayout(req, selectedItems);
 
-  // Deduplicate cell raster generation by (itemId + dimensions + fitMode + bleed)
+  // Deduplicate cell raster generation by (itemId + dimensions + fitMode + bleed + bg)
   const rasterCache = new Map<string, Buffer>();
   const getCellBuffer = async (cell: PlacedCell) => {
-    const key = `${cell.item.itemId}:${cell.wPx}x${cell.hPx}:${cell.fitMode}:${cell.bleedMm}`;
+    const bgKey = cell.polaroidCard ? '#FFFFFF' : (plan.bgColor ?? '#FFFFFF');
+    const key = `${cell.item.itemId}:${cell.wPx}x${cell.hPx}:${cell.fitMode}:${cell.bleedMm}:${bgKey}`;
     const existing = rasterCache.get(key);
     if (existing) return existing;
-    const buf = await prepareCellRaster(cell);
+    const buf = await prepareCellRaster(cell, bgKey);
     rasterCache.set(key, buf);
     return buf;
   };
@@ -1059,6 +1297,19 @@ export async function renderSheetOutput(
 
   // Raster path for 'jpeg' (exact 300 DPI JFIF) or 'preview-png'
   const composites: sharp.OverlayOptions[] = [];
+
+  // Draw crisp Polaroid card frames beneath photo cutouts
+  const polaroidRects = plan.cells
+    .filter((c) => Boolean(c.polaroidCard))
+    .map((c) => {
+      const pc = c.polaroidCard!;
+      return `<rect x="${mmToPx(pc.xMm)}" y="${mmToPx(pc.yMm)}" width="${mmToPx(pc.wMm)}" height="${mmToPx(pc.hMm)}" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="2" />`;
+    });
+  if (polaroidRects.length > 0) {
+    const framesSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="${plan.sheetWidthPx}" height="${plan.sheetHeightPx}">${polaroidRects.join('')}</svg>`;
+    composites.push({ input: Buffer.from(framesSvg), left: 0, top: 0 });
+  }
+
   for (const cell of plan.cells) {
     const buf = await getCellBuffer(cell);
     const bleedPx = mmToPx(cell.bleedMm);
@@ -1103,7 +1354,7 @@ export async function renderSheetOutput(
         const offsetPx = mmToPx(0.8);
         const ticks: string[] = [];
         for (const c of plan.cells) {
-          const fitted = getFittedContentBoundsMm(c);
+          const fitted = c.polaroidCard ?? getFittedContentBoundsMm(c);
           const x1 = mmToPx(fitted.xMm);
           const y1 = mmToPx(fitted.yMm);
           const x2 = mmToPx(fitted.xMm + fitted.wMm);
@@ -1127,12 +1378,13 @@ export async function renderSheetOutput(
     }
   }
 
+  const bgRgb = hexToRgb255(plan.bgColor);
   const canvas = sharp({
     create: {
       width: plan.sheetWidthPx,
       height: plan.sheetHeightPx,
       channels: 3,
-      background: { r: 255, g: 255, b: 255 },
+      background: bgRgb,
     },
   }).composite(composites);
 
@@ -1339,6 +1591,8 @@ const RECEIPT_PRESET_DETAILS = (
       return { label: 'Passport Studio (4x6)', unitPrice: pricing.passport8up };
     case 'photo-4x6':
       return { label: 'Photo 4x6 Print', unitPrice: pricing.photo4x6 };
+    case 'collage':
+      return { label: 'Photo Collage Sheet', unitPrice: pricing.collage };
     case 'custom':
     default:
       return { label: 'Custom Print Sheet', unitPrice: pricing.docColor };
@@ -1465,6 +1719,251 @@ export async function generateThermalReceiptPdf(opts: {
 
   drawCentered(footer, bodySize, font, muted);
   drawCentered('Thank you for visiting!', bodySize - 0.5, font, muted);
+
+  const bytes = await pdfDoc.save();
+  return Buffer.from(bytes);
+}
+
+function sanitizePdfText(text: string, fallback = ''): string {
+  // Keep ASCII printable chars; convert em/en-dashes and strip unsupported Unicode (e.g. emojis/rupee)
+  const cleaned = text
+    .replace(/\u2014/g, ' - ')
+    .replace(/\u2013/g, '-')
+    .replace(/[^\x20-\x7E]/g, '')
+    .trim();
+  return cleaned || fallback;
+}
+
+/**
+ * Generates a crisp A5 (148 x 210 mm) Counter Standee Poster PDF with an embedded QR code
+ * directing customers to `<orderUrl>` for private self-service print submission.
+ */
+export async function generateStandeePosterPdf(opts: {
+  shopName: string;
+  receiptSubtitle?: string;
+  receiptFooter?: string;
+  orderUrl: string;
+  ttlMinutes: number;
+}): Promise<Buffer> {
+  const widthMm = 148;
+  const heightMm = 210;
+  const widthPt = mmToPt(widthMm);
+  const heightPt = mmToPt(heightMm);
+
+  const pdfDoc = await PDFDocument.create();
+  const page = pdfDoc.addPage([widthPt, heightPt]);
+  const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
+  const bold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
+
+  const navy = rgb(0.06, 0.09, 0.16);
+  const accent = rgb(0.15, 0.39, 0.92);
+  const accentSoft = rgb(0.93, 0.96, 1.0);
+  const ink = rgb(0.08, 0.1, 0.14);
+  const muted = rgb(0.36, 0.42, 0.5);
+  const border = rgb(0.82, 0.86, 0.91);
+  const white = rgb(1, 1, 1);
+  const emeraldBg = rgb(0.92, 0.99, 0.95);
+  const emeraldBorder = rgb(0.65, 0.9, 0.76);
+  const emeraldText = rgb(0.04, 0.42, 0.25);
+
+  const shopName = sanitizePdfText(opts.shopName, 'DocPrint Studio');
+  const subtitle = sanitizePdfText(opts.receiptSubtitle || 'PRINT & DOCUMENT COUNTER', 'PRINT & DOCUMENT COUNTER');
+  const footer = sanitizePdfText(opts.receiptFooter || 'Customer files auto-wiped', 'Customer files auto-wiped');
+  const safeOrderUrl = sanitizePdfText(opts.orderUrl, 'https://docprint.local/order');
+  const ttlMinutes = Math.max(1, Math.round(opts.ttlMinutes || 30));
+
+  const drawCenteredText = (
+    text: string,
+    y: number,
+    size: number,
+    f = bold,
+    color = ink,
+    maxWidth = widthPt - mmToPt(20),
+  ) => {
+    let display = text;
+    while (display.length > 4 && f.widthOfTextAtSize(display, size) > maxWidth) {
+      display = display.slice(0, -1);
+    }
+    if (display !== text) {
+      display = `${display.slice(0, -3)}...`;
+    }
+    const tw = f.widthOfTextAtSize(display, size);
+    page.drawText(display, {
+      x: (widthPt - tw) / 2,
+      y,
+      size,
+      font: f,
+      color,
+    });
+  };
+
+  // Full crisp white canvas with subtle outer frame
+  page.drawRectangle({ x: 0, y: 0, width: widthPt, height: heightPt, color: white });
+  const framePad = mmToPt(6);
+  page.drawRectangle({
+    x: framePad,
+    y: framePad,
+    width: widthPt - framePad * 2,
+    height: heightPt - framePad * 2,
+    borderColor: border,
+    borderWidth: 1,
+  });
+
+  // Top dark header band
+  const headerH = mmToPt(34);
+  page.drawRectangle({
+    x: framePad,
+    y: heightPt - framePad - headerH,
+    width: widthPt - framePad * 2,
+    height: headerH,
+    color: navy,
+  });
+  page.drawRectangle({
+    x: framePad,
+    y: heightPt - framePad - headerH - mmToPt(1.5),
+    width: widthPt - framePad * 2,
+    height: mmToPt(1.5),
+    color: accent,
+  });
+
+  drawCenteredText(shopName, heightPt - framePad - mmToPt(16), 20, bold, white, widthPt - mmToPt(24));
+  drawCenteredText(subtitle.toUpperCase(), heightPt - framePad - mmToPt(25), 8.5, font, rgb(0.78, 0.84, 0.94));
+
+  // Headline
+  const headlineY = heightPt - mmToPt(51);
+  drawCenteredText('Scan to Print \u2014 Private & Direct', headlineY, 15.5, bold, navy);
+  drawCenteredText(
+    'Send documents, ID cards & photo collages straight from your phone',
+    headlineY - 14,
+    8.5,
+    font,
+    muted,
+  );
+
+  // Embedded high-res QR code PNG inside framed card
+  const qrPngBuf = await QRCode.toBuffer(opts.orderUrl, {
+    type: 'png',
+    width: 900,
+    margin: 1,
+    errorCorrectionLevel: 'M',
+    color: {
+      dark: '#0F172A',
+      light: '#FFFFFF',
+    },
+  });
+  const qrImage = await pdfDoc.embedPng(qrPngBuf);
+
+  const cardSize = mmToPt(74);
+  const cardX = (widthPt - cardSize) / 2;
+  const cardY = heightPt - mmToPt(133);
+  page.drawRectangle({
+    x: cardX,
+    y: cardY,
+    width: cardSize,
+    height: cardSize,
+    color: white,
+    borderColor: accent,
+    borderWidth: 1.5,
+  });
+
+  const qrPad = mmToPt(4.5);
+  const qrSize = cardSize - qrPad * 2;
+  page.drawImage(qrImage, {
+    x: cardX + qrPad,
+    y: cardY + qrPad,
+    width: qrSize,
+    height: qrSize,
+  });
+
+  // URL pill caption beneath QR
+  drawCenteredText(safeOrderUrl, cardY - 13, 8, bold, accent, widthPt - mmToPt(26));
+
+  // 3-step horizontal strip
+  const stepBoxY = mmToPt(29);
+  const stepBoxH = mmToPt(32);
+  const sideMargin = mmToPt(12);
+  const gapPt = mmToPt(3.5);
+  const totalStepW = widthPt - sideMargin * 2 - gapPt * 2;
+  const stepW = totalStepW / 3;
+
+  const steps = [
+    { num: '1', title: '1. Scan QR', desc: 'Open camera on phone.\nNo app install needed.' },
+    { num: '2', title: '2. Crop, Clean & Collage', desc: 'Arrange IDs, docs\nor multi-photo grids.' },
+    { num: '3', title: '3. Show Token # & Collect', desc: 'Pay at counter &\npick up crisp prints.' },
+  ];
+
+  for (let i = 0; i < steps.length; i++) {
+    const sx = sideMargin + i * (stepW + gapPt);
+    page.drawRectangle({
+      x: sx,
+      y: stepBoxY,
+      width: stepW,
+      height: stepBoxH,
+      color: accentSoft,
+      borderColor: border,
+      borderWidth: 0.75,
+    });
+
+    // Step number badge
+    const badgeR = 8.5;
+    const badgeCx = sx + stepW / 2;
+    const badgeCy = stepBoxY + stepBoxH - 13;
+    page.drawCircle({ x: badgeCx, y: badgeCy, size: badgeR, color: accent });
+    const nw = bold.widthOfTextAtSize(steps[i].num, 9);
+    page.drawText(steps[i].num, {
+      x: badgeCx - nw / 2,
+      y: badgeCy - 3.2,
+      size: 9,
+      font: bold,
+      color: white,
+    });
+
+    const titleSize = i === 0 ? 8.2 : 6.9;
+    const tw = bold.widthOfTextAtSize(steps[i].title, titleSize);
+    page.drawText(steps[i].title, {
+      x: sx + (stepW - tw) / 2,
+      y: stepBoxY + stepBoxH - 31,
+      size: titleSize,
+      font: bold,
+      color: navy,
+    });
+
+    const descLines = steps[i].desc.split('\n');
+    let ly = stepBoxY + stepBoxH - 43;
+    for (const line of descLines) {
+      const lw = font.widthOfTextAtSize(line, 6.7);
+      page.drawText(line, {
+        x: sx + (stepW - lw) / 2,
+        y: ly,
+        size: 6.7,
+        font,
+        color: muted,
+      });
+      ly -= 9.5;
+    }
+  }
+
+  // Auto-wipe privacy footer badge
+  const pillW = widthPt - sideMargin * 2;
+  const pillH = mmToPt(12);
+  const pillY = mmToPt(11.5);
+  page.drawRectangle({
+    x: sideMargin,
+    y: pillY,
+    width: pillW,
+    height: pillH,
+    color: emeraldBg,
+    borderColor: emeraldBorder,
+    borderWidth: 0.75,
+  });
+  drawCenteredText(
+    `PRIVACY: Auto-wiped in ${ttlMinutes} min  |  ${footer}`,
+    pillY + mmToPt(4.2),
+    7.8,
+    bold,
+    emeraldText,
+    pillW - mmToPt(8),
+  );
 
   const bytes = await pdfDoc.save();
   return Buffer.from(bytes);

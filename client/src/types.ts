@@ -9,7 +9,25 @@ export type PresetId =
   | 'passport-bg-4x6'
   | 'aadhaar-pan-a4'
   | 'photo-4x6'
+  | 'collage'
   | 'custom';
+
+export type CollageTemplate =
+  | '2-up'
+  | '3-hero'
+  | '4-grid'
+  | '6-grid'
+  | '9-grid'
+  | 'strip-4'
+  | 'polaroid-4';
+
+export interface CollageOptions {
+  template: CollageTemplate;
+  orientation: 'portrait' | 'landscape';
+  gapMm: number;
+  bgColor: '#FFFFFF' | '#FDF8F0' | '#F1F5F9';
+  fitMode: 'fit' | 'fill';
+}
 
 export type PaperSize = 'A4' | '4x6' | '5x7' | 'Letter';
 
@@ -87,6 +105,7 @@ export interface SheetConfig {
   cutMarks: boolean;
   borderless: boolean;
   fitMode: 'fit' | 'fill';
+  collage?: CollageOptions;
 }
 
 export interface JobItem {
@@ -150,6 +169,7 @@ export interface RenderSheetPayload {
   cutMarks: boolean;
   borderless: boolean;
   fitMode: 'fit' | 'fill';
+  collage?: CollageOptions;
   format: 'pdf' | 'jpeg' | 'preview-png' | 'batch-pdf';
   itemIds?: string[];
   offsetXmm?: number;
@@ -186,6 +206,35 @@ export interface ShopPricing {
   passport8up: number;
   photo4x6: number;
   portalExport: number;
+  collage?: number;
+}
+
+export interface PrintOrder {
+  id: string;
+  tokenNumber: number;
+  tokenLabel: string;
+  date: string;
+  jobId: string;
+  preset: PresetId;
+  paper: PaperSize;
+  copies: number;
+  itemCount: number;
+  estimatedTotal: number;
+  customerName?: string;
+  note?: string;
+  config: Record<string, unknown>;
+  status: 'ready' | 'printed' | 'wiped';
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PublicShopInfo {
+  shopName: string;
+  receiptSubtitle: string;
+  receiptFooter: string;
+  receiptWidthMm: 58 | 80;
+  jobTtlSeconds: number;
+  pricing: ShopPricing;
 }
 
 export interface ShopSettings {

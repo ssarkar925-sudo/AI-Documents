@@ -17,6 +17,7 @@ import {
 import { JobManager, SERVER_ROOT } from './jobManager.js';
 import {
   generateCalibrationSheetPdf,
+  generateStandeePosterPdf,
   generateThermalReceiptPdf,
   renderSheetOutput,
 } from './sheetEngine.js';
@@ -32,6 +33,9 @@ import {
   SampleTypeSchema,
   ShopPricingPatchSchema,
   ShopSettingsPatchSchema,
+  SubmitOrderRequestSchema,
+  UpdateOrderStatusSchema,
+  type PrintOrderConfig,
 } from './types.js';
 
 const execFileAsync = promisify(execFile);
@@ -194,6 +198,44 @@ function parseDataUrl(dataUrl: string): { mimeType: string; buffer: Buffer } {
   };
 }
 
+function sanitizeHttpOrigin(raw?: string | null): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+function matchJobTokenEndpoint(method: string, fullPath: string): string | null {
+  const upper = method.toUpperCase();
+  const patterns: Array<[string, RegExp]> = [
+    ['GET', /^\/api\/jobs\/([^/]+)\/?$/],
+    ['POST', /^\/api\/jobs\/([^/]+)\/upload\/?$/],
+    ['POST', /^\/api\/jobs\/([^/]+)\/process\/?$/],
+    ['PATCH', /^\/api\/jobs\/([^/]+)\/items\/[^/]+\/?$/],
+    ['DELETE', /^\/api\/jobs\/([^/]+)\/items\/[^/]+\/?$/],
+    ['POST', /^\/api\/jobs\/([^/]+)\/render-sheet\/?$/],
+    ['POST', /^\/api\/jobs\/([^/]+)\/submit\/?$/],
+    ['GET', /^\/api\/jobs\/([^/]+)\/items\/[^/]+\/(proxy|processed)\/?$/],
+    ['GET', /^\/api\/jobs\/([^/]+)\/events\/?$/],
+    ['GET', /^\/api\/jobs\/([^/]+)\/receipt\.pdf\/?$/],
+  ];
+  for (const [m, re] of patterns) {
+    if (upper === m) {
+      const match = re.exec(fullPath);
+      if (match) return decodeURIComponent(match[1]);
+    }
+  }
+  return null;
+}
+
 export interface CreateAppOptions {
   jobManager?: JobManager;
   shopStore?: ShopStore;
@@ -238,6 +280,91 @@ export function createApp(options: CreateAppOptions = {}) {
   });
 
   const pinAttempts = new Map<string, { count: number; resetAt: number }>();
+  const publicOrderAttempts = new Map<string, { count: number; resetAt: number }>();
+
+  const resolveBaseUrl = (req: Request, requestedBase?: string): string => {
+    const envPublicBaseUrl = process.env.PUBLIC_BASE_URL?.trim().replace(/\/+$/, '');
+    const origin = typeof req.headers.origin === 'string' ? req.headers.origin : '';
+    const host = req.get('host');
+    let baseUrl = envPublicBaseUrl || requestedBase || origin || (host ? `${req.protocol}://${host}` : '');
+    if (!envPublicBaseUrl && baseUrl) {
+      try {
+        const parsedUrl = new URL(baseUrl);
+        if (parsedUrl.hostname === 'localhost' || parsedUrl.hostname === '127.0.0.1') {
+          const lanIp = getLanIpv4Address();
+          if (lanIp) {
+            parsedUrl.hostname = lanIp;
+          }
+        }
+        baseUrl = parsedUrl.toString().replace(/\/+$/, '');
+      } catch {
+        // Keep raw baseUrl if non-URL
+      }
+    }
+    return baseUrl;
+  };
+
+  // Public self-service shop info (no PIN required, zero secrets/PIN fields)
+  app.get('/api/public/shop-info', async (_req: Request, res: Response, next: NextFunction) => {
+    try {
+      const [settings, pricing] = await Promise.all([
+        shopStore.getSettings(),
+        shopStore.getPricing(),
+      ]);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        shopName: settings.shopName,
+        receiptSubtitle: settings.receiptSubtitle,
+        receiptFooter: settings.receiptFooter,
+        receiptWidthMm: settings.receiptWidthMm,
+        jobTtlSeconds: settings.jobTtlSeconds,
+        pricing,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Public self-service order start (no PIN required, rate-limited 20 / 5min per IP)
+  app.post('/api/public/orders/start', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const ip = req.ip || 'unknown';
+      const now = Date.now();
+      const windowMs = 5 * 60 * 1000;
+      const attempt = publicOrderAttempts.get(ip);
+      if (attempt && now < attempt.resetAt && attempt.count >= 20) {
+        res.status(429).json({ error: 'Too many order sessions started. Please wait a few minutes.' });
+        return;
+      }
+      publicOrderAttempts.set(ip, {
+        count: attempt && now < attempt.resetAt ? attempt.count + 1 : 1,
+        resetAt: attempt && now < attempt.resetAt ? attempt.resetAt : now + windowMs,
+      });
+
+      const [settings, pricing] = await Promise.all([
+        shopStore.getSettings(),
+        shopStore.getPricing(),
+      ]);
+      jobManager.setDefaultTtlSeconds(settings.jobTtlSeconds);
+      const requestedBase =
+        typeof req.body?.baseUrl === 'string' && req.body.baseUrl.trim()
+          ? sanitizeHttpOrigin(req.body.baseUrl) ?? undefined
+          : undefined;
+      const job = await jobManager.createJob(resolveBaseUrl(req, requestedBase));
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(201).json({
+        jobId: job.jobId,
+        jobToken: job.jobToken,
+        expiresAt: job.expiresAt,
+        ttlSeconds: job.ttlSeconds,
+        shopName: settings.shopName,
+        pricing,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   const getSessionSigningKey = () =>
     process.env.SESSION_SECRET?.trim() ||
     crypto
@@ -332,19 +459,16 @@ export function createApp(options: CreateAppOptions = {}) {
       return;
     }
 
-    // Allow mobile QR & preview endpoints without shop PIN when a valid non-empty job token is supplied
+    // Strict per-job jobToken access (ONLY for that jobId and allowlisted endpoints, NEVER shop endpoints)
     const fullPath = `${req.baseUrl}${req.path}`;
-    const jobTokenMatch =
-      /^\/api\/jobs\/([^/]+)\/(upload|events|receipt\.pdf|items\/[^/]+\/(proxy|processed))\/?$/.exec(
-        fullPath,
-      );
-    if (jobTokenMatch) {
-      const jobId = decodeURIComponent(jobTokenMatch[1]);
+    const matchedJobId = matchJobTokenEndpoint(req.method, fullPath);
+    if (matchedJobId) {
       const token =
         (typeof req.query.token === 'string' && req.query.token.trim()) ||
+        (req.get('x-job-token')?.trim() || '') ||
         (req.method === 'POST' && typeof req.body?.token === 'string' && req.body.token.trim()) ||
         '';
-      if (token && (await jobManager.verifyUploadTokenAsync(jobId, token))) {
+      if (token && (await jobManager.verifyUploadTokenAsync(matchedJobId, token))) {
         next();
         return;
       }
@@ -359,29 +483,11 @@ export function createApp(options: CreateAppOptions = {}) {
   // Create ephemeral job
   app.post('/api/jobs', async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const envPublicBaseUrl = process.env.PUBLIC_BASE_URL?.trim().replace(/\/+$/, '');
-      const origin = typeof req.headers.origin === 'string' ? req.headers.origin : '';
-      const host = req.get('host');
       const requestedBase =
         typeof req.body?.baseUrl === 'string' && req.body.baseUrl.trim()
           ? req.body.baseUrl.trim()
           : '';
-
-      let baseUrl = envPublicBaseUrl || requestedBase || origin || (host ? `${req.protocol}://${host}` : '');
-      if (!envPublicBaseUrl && baseUrl) {
-        try {
-          const parsedUrl = new URL(baseUrl);
-          if (parsedUrl.hostname === 'localhost' || parsedUrl.hostname === '127.0.0.1') {
-            const lanIp = getLanIpv4Address();
-            if (lanIp) {
-              parsedUrl.hostname = lanIp;
-            }
-          }
-          baseUrl = parsedUrl.toString().replace(/\/+$/, '');
-        } catch {
-          // Keep raw baseUrl if non-URL
-        }
-      }
+      const baseUrl = resolveBaseUrl(req, requestedBase);
 
       const currentSettings = await shopStore.getSettings();
       jobManager.setDefaultTtlSeconds(currentSettings.jobTtlSeconds);
@@ -819,6 +925,67 @@ export function createApp(options: CreateAppOptions = {}) {
     }
   });
 
+  // Submit self-service print order into daily counter queue (jobToken OR counter auth)
+  app.post('/api/jobs/:jobId/submit', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const jobId = param(req.params.jobId);
+      const job = await jobManager.ensureJob(jobId);
+      if (!job) {
+        res.status(404).json({ error: 'Job not found or expired' });
+        return;
+      }
+
+      const parsed = SubmitOrderRequestSchema.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid order submission', details: parsed.error.flatten() });
+        return;
+      }
+
+      const selectedItems =
+        parsed.data.itemIds && parsed.data.itemIds.length > 0
+          ? parsed.data.itemIds
+              .map((id) => job.items.find((item) => item.itemId === id))
+              .filter((item): item is NonNullable<typeof item> => Boolean(item))
+          : job.items;
+
+      if (selectedItems.length === 0) {
+        res.status(400).json({ error: 'At least one uploaded item is required to submit an order' });
+        return;
+      }
+
+      jobManager.touchJob(job.jobId);
+
+      const config: PrintOrderConfig = {
+        ...(parsed.data.passportSize ? { passportSize: parsed.data.passportSize } : {}),
+        ...(parsed.data.fitMode ? { fitMode: parsed.data.fitMode } : {}),
+        ...(parsed.data.cutMarks !== undefined ? { cutMarks: parsed.data.cutMarks } : {}),
+        ...(parsed.data.borderless !== undefined ? { borderless: parsed.data.borderless } : {}),
+        ...(parsed.data.marginMm !== undefined ? { marginMm: parsed.data.marginMm } : {}),
+        ...(parsed.data.collage ? { collage: parsed.data.collage } : {}),
+        ...(parsed.data.itemIds && parsed.data.itemIds.length > 0
+          ? { itemIds: selectedItems.map((item) => item.itemId) }
+          : {}),
+      };
+
+      const order = await shopStore.createOrder({
+        jobId: job.jobId,
+        preset: parsed.data.preset,
+        paper: parsed.data.paper,
+        copies: parsed.data.copies,
+        itemCount: selectedItems.length,
+        customerName: parsed.data.customerName,
+        note: parsed.data.note,
+        config,
+      });
+
+      jobManager.emitSse(job.jobId, 'order-submitted', { jobId: job.jobId, order });
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(201).json({ order });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   // Portal Ready Optimizer: resize & iteratively compress JPEG under strict KB limits
   app.post(
     '/api/jobs/:jobId/items/:itemId/portal-export',
@@ -971,6 +1138,71 @@ export function createApp(options: CreateAppOptions = {}) {
       }
       const result = await shopStore.setCounterPin(rawPin || null);
       res.json({ ok: true, pinRequired: result.pinSource !== 'none', pinSource: result.pinSource });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Self-service order token queue (counter auth required)
+  app.get('/api/shop/orders', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const rawLimit = Number(req.query.limit ?? 100);
+      const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(200, Math.round(rawLimit))) : 100;
+      const orders = await shopStore.listOrders(limit);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ orders });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.patch('/api/shop/orders/:orderId', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const orderId = param(req.params.orderId);
+      const parsed = UpdateOrderStatusSchema.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid order status', details: parsed.error.flatten() });
+        return;
+      }
+      const order = await shopStore.updateOrderStatus(orderId, parsed.data.status);
+      if (!order) {
+        res.status(404).json({ error: 'Order not found' });
+        return;
+      }
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ order });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Printable A5 Counter Standee Poster PDF pointing to <baseUrl>/order (counter auth required)
+  app.get('/api/shop/standee.pdf', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const requestedOrigin =
+        typeof req.query.baseUrl === 'string' ? sanitizeHttpOrigin(req.query.baseUrl) : null;
+      const envOrigin = sanitizeHttpOrigin(process.env.PUBLIC_BASE_URL);
+      const headerOrigin = sanitizeHttpOrigin(
+        typeof req.headers.origin === 'string' ? req.headers.origin : null,
+      );
+      const host = req.get('host');
+      const reqOrigin = host ? sanitizeHttpOrigin(`${req.protocol}://${host}`) : null;
+      const resolvedOrigin = requestedOrigin || envOrigin || headerOrigin || reqOrigin || 'http://localhost:5173';
+      const orderUrl = `${resolvedOrigin}/order`;
+
+      const settings = await shopStore.getSettings();
+      const pdfBuf = await generateStandeePosterPdf({
+        shopName: settings.shopName,
+        receiptSubtitle: settings.receiptSubtitle,
+        receiptFooter: settings.receiptFooter,
+        orderUrl,
+        ttlMinutes: Math.max(1, Math.round(settings.jobTtlSeconds / 60)),
+      });
+
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', 'inline; filename="docprint-standee-A5.pdf"');
+      res.send(pdfBuf);
     } catch (err) {
       next(err);
     }

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Copy, ExternalLink, QrCode, Smartphone, X } from 'lucide-react';
+import { Check, Copy, Download, ExternalLink, Loader2, QrCode, Smartphone, X } from 'lucide-react';
 import { JobInfo } from '../types';
+import { fetchStandeeBlob } from '../api';
 
 interface QrUploadModalProps {
   job: JobInfo;
@@ -9,6 +10,9 @@ interface QrUploadModalProps {
 
 export const QrUploadModal: React.FC<QrUploadModalProps> = ({ job, onClose }) => {
   const [copied, setCopied] = useState(false);
+  const [copiedOrderUrl, setCopiedOrderUrl] = useState(false);
+  const [downloadingStandee, setDownloadingStandee] = useState(false);
+  const [standeeError, setStandeeError] = useState<string | null>(null);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -24,6 +28,7 @@ export const QrUploadModal: React.FC<QrUploadModalProps> = ({ job, onClose }) =>
   const fullUrl = job.qrUploadUrl.startsWith('http')
     ? job.qrUploadUrl
     : `${window.location.origin}${job.qrUploadUrl.startsWith('/') ? '' : '/'}${job.qrUploadUrl}`;
+  const standeeOrderUrl = `${window.location.origin}/order`;
 
   const handleCopy = async () => {
     try {
@@ -32,6 +37,38 @@ export const QrUploadModal: React.FC<QrUploadModalProps> = ({ job, onClose }) =>
       setTimeout(() => setCopied(false), 2000);
     } catch {
       // Fallback ignored
+    }
+  };
+
+  const handleCopyOrderUrl = async () => {
+    try {
+      await navigator.clipboard.writeText(standeeOrderUrl);
+      setCopiedOrderUrl(true);
+      setTimeout(() => setCopiedOrderUrl(false), 2000);
+    } catch {
+      // Fallback ignored
+    }
+  };
+
+  const handleDownloadStandee = async () => {
+    setDownloadingStandee(true);
+    setStandeeError(null);
+    try {
+      const blob = await fetchStandeeBlob(window.location.origin);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'docprint-standee-a5.pdf';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+    } catch (err) {
+      setStandeeError(
+        err instanceof Error ? err.message : 'Failed to download standee QR PDF'
+      );
+    } finally {
+      setDownloadingStandee(false);
     }
   };
 
@@ -125,6 +162,70 @@ export const QrUploadModal: React.FC<QrUploadModalProps> = ({ job, onClose }) =>
               <span>Open link</span>
               <ExternalLink className="w-3 h-3" />
             </a>
+          </div>
+
+          {/* Permanent Acrylic Standee QR */}
+          <div className="mt-4 pt-4 border-t border-[#E2E8F0] w-full text-left space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <div className="text-xs font-bold text-[#0F172A]">
+                  Permanent Standee QR (Self-Service)
+                </div>
+                <p className="text-[11px] text-[#475569]">
+                  Print once for your counter — walk-in orders arrive in <strong>Orders</strong> with a token #.
+                </p>
+              </div>
+            </div>
+
+            <div className="w-full flex items-center gap-1.5 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg px-2.5 py-1.5">
+              <QrCode className="w-3.5 h-3.5 text-[#2563EB] shrink-0" />
+              <input
+                type="text"
+                readOnly
+                value={standeeOrderUrl}
+                aria-label="Permanent standee order URL"
+                className="flex-1 bg-transparent text-[11px] font-mono text-[#0F172A] focus:outline-none truncate"
+              />
+              <button
+                type="button"
+                onClick={handleCopyOrderUrl}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#FFFFFF] border border-[#E2E8F0] hover:bg-[#F1F5F9] text-[11px] font-semibold text-[#0F172A] shrink-0"
+              >
+                {copiedOrderUrl ? (
+                  <>
+                    <Check className="w-3 h-3 text-[#10B981]" />
+                    <span>Copied</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3 h-3" />
+                    <span>Copy</span>
+                  </>
+                )}
+              </button>
+            </div>
+
+            <button
+              type="button"
+              disabled={downloadingStandee}
+              onClick={handleDownloadStandee}
+              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold transition-colors disabled:opacity-50"
+            >
+              {downloadingStandee ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Download className="w-3.5 h-3.5" />
+              )}
+              <span>
+                {downloadingStandee
+                  ? 'Generating Standee PDF...'
+                  : 'Download Permanent Standee QR (A5 PDF)'}
+              </span>
+            </button>
+
+            {standeeError && (
+              <p className="text-[11px] font-medium text-[#DC2626]">{standeeError}</p>
+            )}
           </div>
         </div>
       </div>

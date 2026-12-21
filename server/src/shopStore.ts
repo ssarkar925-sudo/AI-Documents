@@ -3,7 +3,17 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { SERVER_ROOT } from './jobManager.js';
-import type { PresetId, PrinterProfile, ShopPricing, ShopSettings, ShopStats } from './types.js';
+import type {
+  PaperSize,
+  PresetId,
+  PrintOrder,
+  PrintOrderConfig,
+  PrintOrderStatus,
+  PrinterProfile,
+  ShopPricing,
+  ShopSettings,
+  ShopStats,
+} from './types.js';
 
 export const DEFAULT_SHOP_CONFIG_PATH = process.env.VERCEL
   ? path.join(os.tmpdir(), 'docprint-shop-config.json')
@@ -25,6 +35,7 @@ export const DEFAULT_SHOP_PRICING: ShopPricing = {
   aadhaarPan: 20,
   passport8up: 40,
   photo4x6: 30,
+  collage: 40,
   portalExport: 10,
 };
 
@@ -78,6 +89,63 @@ interface PersistedShopConfig {
   stats: ShopStats;
   settings?: ShopSettings;
   pinHash?: string | null;
+  orders?: PrintOrder[];
+}
+
+interface RawPrintOrder {
+  id: string;
+  tokenNumber: number;
+  tokenLabel: string;
+  date: string;
+  jobId: string;
+  preset: PresetId;
+  paper: PaperSize;
+  copies: number;
+  itemCount: number;
+  estimatedTotal: number;
+  customerName?: string | null;
+  note?: string | null;
+  config?: PrintOrderConfig | null;
+  status: PrintOrderStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+function normalizeOrder(raw: RawPrintOrder): PrintOrder {
+  const order: PrintOrder = {
+    id: raw.id,
+    tokenNumber: Number(raw.tokenNumber),
+    tokenLabel: String(raw.tokenLabel),
+    date: String(raw.date),
+    jobId: String(raw.jobId),
+    preset: raw.preset,
+    paper: raw.paper,
+    copies: Number(raw.copies),
+    itemCount: Number(raw.itemCount),
+    estimatedTotal: Number(raw.estimatedTotal),
+    config: raw.config && typeof raw.config === 'object' ? raw.config : {},
+    status: raw.status,
+    createdAt: String(raw.createdAt),
+    updatedAt: String(raw.updatedAt),
+  };
+  if (typeof raw.customerName === 'string' && raw.customerName.trim()) {
+    order.customerName = raw.customerName.trim();
+  }
+  if (typeof raw.note === 'string' && raw.note.trim()) {
+    order.note = raw.note.trim();
+  }
+  return order;
+}
+
+function normalizePricing(raw?: Partial<ShopPricing>): ShopPricing {
+  return {
+    ...DEFAULT_SHOP_PRICING,
+    ...raw,
+    collage:
+      raw && typeof raw.collage === 'number' && Number.isFinite(raw.collage)
+        ? raw.collage
+        : DEFAULT_SHOP_PRICING.collage,
+  };
 }
 
 interface SupabaseShopStatePayload {
@@ -119,6 +187,7 @@ export class ShopStore {
   private pricing: ShopPricing = { ...DEFAULT_SHOP_PRICING };
   private settings: ShopSettings = { ...DEFAULT_SHOP_SETTINGS };
   private pinHash: string | null = null;
+  private orders: PrintOrder[] = [];
   private stats: ShopStats = {
     date: getTodayIso(),
     sheetsPrintedToday: 0,
@@ -218,13 +287,16 @@ export class ShopStore {
         this.profiles = parsed.profiles;
       }
       if (parsed.pricing && typeof parsed.pricing === 'object') {
-        this.pricing = { ...DEFAULT_SHOP_PRICING, ...parsed.pricing };
+        this.pricing = normalizePricing(parsed.pricing);
       }
       if (parsed.settings && typeof parsed.settings === 'object') {
         this.settings = { ...DEFAULT_SHOP_SETTINGS, ...parsed.settings };
       }
       if (typeof parsed.pinHash === 'string' && parsed.pinHash.includes(':')) {
         this.pinHash = parsed.pinHash;
+      }
+      if (Array.isArray(parsed.orders)) {
+        this.orders = parsed.orders.map((o) => normalizeOrder(o as RawPrintOrder));
       }
       if (parsed.stats && typeof parsed.stats.date === 'string') {
         this.stats = {
@@ -249,7 +321,7 @@ export class ShopStore {
           this.profiles = remote.profiles;
         }
         if (remote.pricing && typeof remote.pricing === 'object') {
-          this.pricing = { ...DEFAULT_SHOP_PRICING, ...remote.pricing };
+          this.pricing = normalizePricing(remote.pricing);
         }
         if (remote.settings && typeof remote.settings === 'object') {
           const { pinHash, ...restSettings } = remote.settings;
@@ -294,6 +366,7 @@ export class ShopStore {
       stats: this.stats,
       settings: this.settings,
       pinHash: this.pinHash,
+      orders: this.orders.slice(0, 200),
     };
     await fs.mkdir(path.dirname(this.configPath), { recursive: true });
     await fs.writeFile(this.configPath, JSON.stringify(payload, null, 2), 'utf8');
@@ -459,13 +532,14 @@ export class ShopStore {
         p_aadhaar_pan: this.pricing.aadhaarPan,
         p_passport_8up: this.pricing.passport8up,
         p_photo_4x6: this.pricing.photo4x6,
+        p_collage: this.pricing.collage,
         p_portal_export: this.pricing.portalExport,
       });
     }
     return { ...this.pricing };
   }
 
-  private getUnitPriceForPreset(preset?: PresetId): number {
+  getUnitPriceForPreset(preset?: PresetId): number {
     switch (preset) {
       case 'doc-clean-a4':
         return this.pricing.docClean;
@@ -481,10 +555,143 @@ export class ShopStore {
         return this.pricing.passport8up;
       case 'photo-4x6':
         return this.pricing.photo4x6;
+      case 'collage':
+        return this.pricing.collage;
       case 'custom':
       default:
         return this.pricing.docColor;
     }
+  }
+
+  async createOrder(input: {
+    jobId: string;
+    preset: PresetId;
+    paper: PaperSize;
+    copies: number;
+    itemCount: number;
+    customerName?: string;
+    note?: string;
+    config?: PrintOrderConfig;
+  }): Promise<PrintOrder> {
+    await this.ensureLoaded();
+    const date = getTodayIso();
+    const id = `ord_${crypto.randomBytes(6).toString('hex')}`;
+    const copies = Math.max(1, Math.round(input.copies));
+    const itemCount = Math.max(1, Math.round(input.itemCount));
+    const estimatedTotal = Number((this.getUnitPriceForPreset(input.preset) * copies).toFixed(2));
+    const customerName = input.customerName?.trim() || undefined;
+    const note = input.note?.trim() || undefined;
+    const config: PrintOrderConfig = input.config ?? {};
+
+    const cfg = this.getSupabaseConfig();
+    if (cfg) {
+      const remote = await this.callSupabaseRpc<RawPrintOrder>('create_print_order', {
+        p_shop_id: cfg.shopId,
+        p_id: id,
+        p_order_date: date,
+        p_job_id: input.jobId,
+        p_preset: input.preset,
+        p_paper: input.paper,
+        p_copies: copies,
+        p_item_count: itemCount,
+        p_estimated_total: estimatedTotal,
+        p_customer_name: customerName ?? null,
+        p_note: note ?? null,
+        p_config_json: config,
+      });
+      if (remote && typeof remote.id === 'string') {
+        const order = normalizeOrder(remote);
+        this.orders = [order, ...this.orders.filter((o) => o.id !== order.id)].slice(0, 200);
+        await this.saveLocal();
+        return { ...order };
+      }
+    }
+
+    const maxTokenToday = this.orders
+      .filter((o) => o.date === date)
+      .reduce((max, o) => Math.max(max, o.tokenNumber), 0);
+    const tokenNumber = maxTokenToday + 1;
+    const nowIso = new Date().toISOString();
+    const order: PrintOrder = {
+      id,
+      tokenNumber,
+      tokenLabel: `#${String(tokenNumber).padStart(3, '0')}`,
+      date,
+      jobId: input.jobId,
+      preset: input.preset,
+      paper: input.paper,
+      copies,
+      itemCount,
+      estimatedTotal,
+      ...(customerName ? { customerName } : {}),
+      ...(note ? { note } : {}),
+      config,
+      status: 'ready',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    this.orders = [order, ...this.orders].slice(0, 200);
+    await this.saveLocal();
+    return { ...order };
+  }
+
+  async listOrders(limit = 100): Promise<PrintOrder[]> {
+    await this.ensureLoaded();
+    const safeLimit = Math.max(1, Math.min(200, Math.round(limit)));
+    const cfg = this.getSupabaseConfig();
+    if (cfg) {
+      const remote = await this.callSupabaseRpc<RawPrintOrder[]>('list_print_orders', {
+        p_shop_id: cfg.shopId,
+        p_limit: safeLimit,
+      });
+      if (Array.isArray(remote)) {
+        this.orders = remote.map(normalizeOrder);
+        await this.saveLocal();
+        return this.orders.slice(0, safeLimit).map((o) => ({ ...o }));
+      }
+    }
+    return [...this.orders]
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .slice(0, safeLimit)
+      .map((o) => ({ ...o }));
+  }
+
+  async updateOrderStatus(orderId: string, status: PrintOrderStatus): Promise<PrintOrder | null> {
+    await this.ensureLoaded();
+    const cfg = this.getSupabaseConfig();
+    if (cfg) {
+      const remote = await this.callSupabaseRpc<RawPrintOrder | null>('update_print_order_status', {
+        p_shop_id: cfg.shopId,
+        p_order_id: orderId,
+        p_status: status,
+      });
+      if (this.supabaseConnected) {
+        if (!remote || typeof remote.id !== 'string') {
+          return null;
+        }
+        const updated = normalizeOrder(remote);
+        const idx = this.orders.findIndex((o) => o.id === orderId);
+        if (idx >= 0) {
+          this.orders[idx] = updated;
+        } else {
+          this.orders.unshift(updated);
+        }
+        await this.saveLocal();
+        return { ...updated };
+      }
+    }
+
+    const idx = this.orders.findIndex((o) => o.id === orderId);
+    if (idx < 0) return null;
+    const updated: PrintOrder = {
+      ...this.orders[idx],
+      status,
+      updatedAt: new Date().toISOString(),
+    };
+    this.orders[idx] = updated;
+    await this.saveLocal();
+    return { ...updated };
   }
 
   async getStats(): Promise<ShopStats> {

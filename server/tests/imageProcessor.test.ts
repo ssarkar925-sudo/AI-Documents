@@ -7,6 +7,7 @@ import {
   applyFormalAttireOverlay,
   detectAutoOrientationAndType,
   detectDocumentQuad,
+  detectForegroundCardOnSheet,
   detectPhotoInBlankScan,
   exportPortalOptimizedJpeg,
   getConfiguredAiProviders,
@@ -770,5 +771,106 @@ describe('ImageProcessor (Cloud AI / CV Pipeline)', () => {
       autoQuad: false,
     });
     expect(docRes.result.aiNotes.join(' ')).not.toContain('formal attire');
+  });
+
+  it('isolates a sideways foreground PAN card resting on an Aadhaar sheet even when Vision returns the outer sheet quad', async () => {
+    // White Aadhaar-like background (576x1024) with green top banner & horizontal lines,
+    // plus a sideways cyan-tinted CR80 card (x=86..466, y=180..780) containing vertical text stripes
+    const verticalLinesSvg = Array.from({ length: 12 }, (_, idx) => {
+      const x = 140 + idx * 24;
+      return `<rect x="${x}" y="220" width="8" height="510" fill="#0f172a"/>`;
+    }).join('');
+    const sheetWithPanSvg = `
+      <svg xmlns="http://www.w3.org/2000/svg" width="576" height="1024">
+        <rect width="576" height="1024" fill="#f8fafc"/>
+        <rect x="0" y="0" width="576" height="60" fill="#166534"/>
+        <rect x="20" y="850" width="536" height="16" fill="#1e293b"/>
+        <rect x="20" y="900" width="536" height="16" fill="#1e293b"/>
+        <rect x="86" y="180" width="380" height="600" rx="12" fill="#9bc2d4"/>
+        ${verticalLinesSvg}
+      </svg>
+    `;
+    const compositeBuf = await sharp(Buffer.from(sheetWithPanSvg)).png().toBuffer();
+
+    // Direct CV helper isolates the cyan foreground card quad
+    const fgQuad = await detectForegroundCardOnSheet(compositeBuf);
+    expect(fgQuad).not.toBeNull();
+    expect(fgQuad![0].x).toBeGreaterThan(0.1);
+    expect(fgQuad![1].x).toBeLessThan(0.9);
+    expect(fgQuad![0].y).toBeGreaterThan(0.12);
+    expect(fgQuad![2].y).toBeLessThan(0.84);
+
+    // Simulate Vision mis-detecting the outer background Aadhaar letter (rot=0, full-sheet quad)
+    process.env.GEMINI_API_KEY = 'dummy-key-sheet-override';
+    globalThis.fetch = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: '{"quad":[{"x":20,"y":10},{"x":980,"y":10},{"x":980,"y":990},{"x":20,"y":990}],"topEdge":"top","detectedType":"id","notes":["Detected Aadhaar sheet underneath"]}',
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    ) as typeof fetch;
+
+    const jobView = await manager.createJob();
+    const item = await manager.addFileToJob(jobView.jobId, {
+      buffer: compositeBuf,
+      filename: 'pan-on-aadhaar.png',
+      mimeType: 'image/png',
+    });
+    const res = await processJobItem(manager.getJob(jobView.jobId)!, item, 'aadhaar-pan-a4', {
+      mode: 'id',
+      aadhaarCutoutOnly: true,
+    });
+
+    expect(res.result.detectedRotate90).toBe(90);
+    expect(res.result.width).toBeGreaterThan(res.result.height);
+    expect(res.result.aiNotes.join(' ')).toContain('foreground laminated ID card');
+    expect(res.result.aiNotes.join(' ')).not.toContain('37% lower band');
+
+    // Also verify when Vision returns a tight foreground-card quad WITH wrong topEdge="top" (rot=0):
+    // fgCardDetected must still be set so post-warp orientation rotates 90° and step 3b never slices the card.
+    globalThis.fetch = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: '{"quad":[{"x":150,"y":175},{"x":810,"y":175},{"x":810,"y":765},{"x":150,"y":765}],"topEdge":"top","detectedType":"id","notes":["Foreground ID card detected"]}',
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    ) as typeof fetch;
+
+    const jobView2 = await manager.createJob();
+    const item2 = await manager.addFileToJob(jobView2.jobId, {
+      buffer: compositeBuf,
+      filename: 'pan-tight-rot0.png',
+      mimeType: 'image/png',
+    });
+    const res2 = await processJobItem(manager.getJob(jobView2.jobId)!, item2, 'aadhaar-pan-a4', {
+      mode: 'id',
+      aadhaarCutoutOnly: true,
+    });
+
+    expect(res2.result.detectedRotate90).toBe(90);
+    expect(res2.result.width).toBeGreaterThan(res2.result.height);
+    expect(res2.result.aiNotes.join(' ')).not.toContain('37% lower band');
   });
 });

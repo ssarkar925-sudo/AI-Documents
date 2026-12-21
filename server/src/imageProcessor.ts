@@ -1532,12 +1532,161 @@ async function applyToneAndColor(
   return current;
 }
 
+export async function detectForegroundCardOnSheet(
+  imageBuffer: Buffer,
+): Promise<[NormalizedPoint, NormalizedPoint, NormalizedPoint, NormalizedPoint] | null> {
+  const { data, info } = await sharp(imageBuffer)
+    .resize({ width: 144, height: 144, fit: 'inside', withoutEnlargement: true })
+    .removeAlpha()
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+
+  const w = info.width;
+  const h = info.height;
+  if (w < 24 || h < 24) return null;
+
+  const origMeta = await sharp(imageBuffer).metadata();
+  const ow = origMeta.width ?? w;
+  const oh = origMeta.height ?? h;
+
+  const isTinted = new Uint8Array(w * h);
+  const isNonPaper = new Uint8Array(w * h);
+  for (let i = 0; i < w * h; i++) {
+    const r = data[i * 3];
+    const g = data[i * 3 + 1];
+    const b = data[i * 3 + 2];
+    const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+    const chroma = Math.max(r, g, b) - Math.min(r, g, b);
+    // Cool/cyan laminated card core (e.g. PAN card) distinct from bright neutral white paper
+    if (lum < 198 && lum > 35 && chroma >= 8 && b >= r - 2) {
+      isTinted[i] = 1;
+    }
+    if (lum < 195 || chroma >= 12) {
+      isNonPaper[i] = 1;
+    }
+  }
+
+  let bestStart = 0;
+  let bestEnd = -1;
+  let curStart = -1;
+  for (let y = 0; y <= h; y++) {
+    let active = false;
+    if (y < h) {
+      let c = 0;
+      for (let x = 0; x < w; x++) {
+        if (isTinted[y * w + x]) c++;
+      }
+      active = c / w >= 0.35;
+    }
+    if (active) {
+      if (curStart === -1) curStart = y;
+    } else if (curStart !== -1) {
+      if (y - 1 - curStart > bestEnd - bestStart) {
+        bestStart = curStart;
+        bestEnd = y - 1;
+      }
+      curStart = -1;
+    }
+  }
+
+  const coreRows = bestEnd - bestStart + 1;
+  if (coreRows < Math.max(10, Math.floor(h * 0.2))) {
+    return null;
+  }
+
+  let colMin = w;
+  let colMax = -1;
+  for (let x = 0; x < w; x++) {
+    let c = 0;
+    for (let y = bestStart; y <= bestEnd; y++) {
+      if (isTinted[y * w + x]) c++;
+    }
+    if (c / coreRows >= 0.5) {
+      if (x < colMin) colMin = x;
+      if (x > colMax) colMax = x;
+    }
+  }
+
+  const coreWFrac = (colMax - colMin + 1) / w;
+  if (colMax <= colMin || coreWFrac < 0.35 || coreWFrac > 0.9) {
+    return null;
+  }
+
+  // Expand vertically across [colMin..colMax] to capture card top/bottom hologram & edges
+  const spanW = colMax - colMin + 1;
+  const rowCardFrac = (y: number) => {
+    let c = 0;
+    for (let x = colMin; x <= colMax; x++) {
+      if (isNonPaper[y * w + x]) c++;
+    }
+    return c / spanW;
+  };
+  let topY = bestStart;
+  let botY = bestEnd;
+  while (topY > 0 && rowCardFrac(topY - 1) >= 0.55) topY--;
+  while (botY < h - 1 && rowCardFrac(botY + 1) >= 0.55) botY++;
+
+  const fullRows = botY - topY + 1;
+  let cMin = w;
+  let cMax = -1;
+  for (let x = 0; x < w; x++) {
+    let c = 0;
+    for (let y = topY; y <= botY; y++) {
+      if (isNonPaper[y * w + x]) c++;
+    }
+    if (c / fullRows >= 0.65) {
+      if (x < cMin) cMin = x;
+      if (x > cMax) cMax = x;
+    }
+  }
+
+  if (cMax <= cMin) return null;
+
+  const boxW = (cMax - cMin + 1) / w;
+  const boxH = fullRows / h;
+  const area = boxW * boxH;
+  if (boxW < 0.35 || boxW > 0.88 || boxH < 0.35 || boxH > 0.82 || area < 0.18 || area > 0.68) {
+    return null;
+  }
+
+  let fill = 0;
+  const boxCells = (cMax - cMin + 1) * fullRows;
+  for (let y = topY; y <= botY; y++) {
+    for (let x = cMin; x <= cMax; x++) {
+      if (isNonPaper[y * w + x]) fill++;
+    }
+  }
+  if (fill / Math.max(1, boxCells) < 0.7) {
+    return null;
+  }
+
+  const pxW = boxW * ow;
+  const pxH = boxH * oh;
+  const aspect = Math.max(pxW, pxH) / Math.max(1, Math.min(pxW, pxH));
+  if (aspect < 1.22 || aspect > 1.98) {
+    return null;
+  }
+
+  const x0 = clamp(cMin / w, 0, 0.95);
+  const y0 = clamp(topY / h, 0, 0.95);
+  const x1 = clamp((cMax + 1) / w, x0 + 0.05, 1);
+  const y1 = clamp((botY + 1) / h, y0 + 0.05, 1);
+
+  return [
+    { x: x0, y: y0 },
+    { x: x1, y: y0 },
+    { x: x1, y: y1 },
+    { x: x0, y: y1 },
+  ];
+}
+
 /**
  * Fast built-in CV heuristic to classify content ('doc' | 'id' | 'photo')
  * and detect sideways 90° text/page orientation using projection profile variance.
  */
 export async function detectAutoOrientationAndType(
   imageBuffer: Buffer,
+  looseCardPortrait = false,
 ): Promise<{ detectedType: 'doc' | 'id' | 'photo'; detectedRotate90: 0 | 90 | 180 | 270 }> {
   const { data, info } = await sharp(imageBuffer)
     .resize({ width: 180, height: 180, fit: 'inside', withoutEnlargement: true })
@@ -1599,17 +1748,21 @@ export async function detectAutoOrientationAndType(
   const rowDiff = diffEnergy(rowMeans);
   const colDiff = diffEnergy(colMeans);
 
-  // Sideways text lines create much higher column-to-column high-frequency transitions
-  // than row-to-row transitions (while ignoring smooth left-right illumination shadows).
-  let detectedRotate90: 0 | 90 | 180 | 270 = 0;
-  if (colDiff > rowDiff * 1.65 && colDiff > 1.8) {
-    detectedRotate90 = 90;
-  }
-
   const origMeta = await sharp(imageBuffer).metadata();
   const ow = origMeta.width ?? w;
   const oh = origMeta.height ?? h;
   const aspect = Math.max(ow, oh) / Math.max(1, Math.min(ow, oh));
+
+  // Sideways text lines create higher column-to-column high-frequency transitions
+  // than row-to-row transitions (while ignoring smooth left-right illumination shadows).
+  let detectedRotate90: 0 | 90 | 180 | 270 = 0;
+  if (
+    (colDiff > rowDiff * 1.65 && colDiff > 1.8) ||
+    (looseCardPortrait && oh > ow * 1.32 && oh < ow * 1.92 && colDiff > rowDiff * 1.12 && colDiff > 1.8)
+  ) {
+    detectedRotate90 = 90;
+  }
+
   const skinRatio = skinCount / Math.max(1, centerTotal);
   const colorRatio = colorCount / (w * h);
 
@@ -2125,6 +2278,29 @@ export async function processJobItem(
     }
   }
 
+  // Foreground laminated card-on-paper safeguard (overrides oversized background-sheet quads)
+  let fgCardDetected = false;
+  if (recipe.mode === 'id' && !recipe.quad && !recipe.crop) {
+    const fgCardQuad = await detectForegroundCardOnSheet(buffer);
+    if (fgCardQuad) {
+      fgCardDetected = true;
+      const quadArea = (q: [NormalizedPoint, NormalizedPoint, NormalizedPoint, NormalizedPoint]) => {
+        const xs = q.map((p) => p.x);
+        const ys = q.map((p) => p.y);
+        return (Math.max(...xs) - Math.min(...xs)) * (Math.max(...ys) - Math.min(...ys));
+      };
+      if (
+        !detectedQuad ||
+        isFullFrameQuad(detectedQuad) ||
+        quadArea(detectedQuad) > quadArea(fgCardQuad) * 1.35
+      ) {
+        detectedQuad = fgCardQuad;
+        detectedRotate90 = 0;
+        notes.push('Detected foreground laminated ID card on background sheet');
+      }
+    }
+  }
+
   // For auto-detected ID cards, apply a 1.8% inward safe-trim to clip laminate edges & surrounding paper/leather
   if (
     recipe.mode === 'id' &&
@@ -2153,7 +2329,7 @@ export async function processJobItem(
     buffer = await warpPerspectiveQuad(buffer, detectedQuad);
     // Re-check text orientation on the isolated warped ID card (unpolluted by underlying paper text)
     if (recipe.mode === 'id' && recipe.rotate90 === 0 && detectedRotate90 === 0) {
-      const postWarpOrient = await detectAutoOrientationAndType(buffer);
+      const postWarpOrient = await detectAutoOrientationAndType(buffer, fgCardDetected);
       if (postWarpOrient.detectedRotate90 !== 0) {
         detectedRotate90 = postWarpOrient.detectedRotate90;
       }
@@ -2204,7 +2380,7 @@ export async function processJobItem(
   }
 
   // 3b. Aadhaar pocket cutout fallback AFTER upright rotation so sideways PAN/ID cards are upright first
-  if (recipe.aadhaarCutoutOnly && recipe.mode === 'id' && !recipe.quad && !recipe.crop) {
+  if (!fgCardDetected && recipe.aadhaarCutoutOnly && recipe.mode === 'id' && !recipe.quad && !recipe.crop) {
     const postRotMeta = await sharp(buffer).metadata();
     const rw = postRotMeta.width ?? item.width;
     const rh = postRotMeta.height ?? item.height;

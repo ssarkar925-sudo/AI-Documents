@@ -10,3 +10,7 @@ docker
 render.yaml
 .git
 *.log
+.npm-cache
+.env.local
+.env.*.local
+.vercel

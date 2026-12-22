@@ -479,15 +479,17 @@ export async function portalExportItem(
     targetWidthPx?: number;
     targetHeightPx?: number;
     isSignature?: boolean;
-  }
+  },
+  token?: string
 ): Promise<PortalExportResult> {
-  const res = await apiFetch(
+  const res = await jobAuthFetch(
     `/api/jobs/${encodeURIComponent(jobId)}/items/${encodeURIComponent(itemId)}/portal-export`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(opts),
-    }
+    },
+    token
   );
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
@@ -498,6 +500,16 @@ export async function portalExportItem(
   const width = Number(res.headers.get('X-Final-Width') ?? 0);
   const height = Number(res.headers.get('X-Final-Height') ?? 0);
   return { blob, sizeBytes, width, height };
+}
+
+export async function fetchUpiQr(
+  amount: number,
+  note: string
+): Promise<{ upiUri: string; upiId: string; qrDataUrl: string } | null> {
+  const qs = new URLSearchParams({ am: String(amount), tn: note });
+  const res = await fetch(apiUrl(`/api/public/upi-qr?${qs.toString()}`));
+  if (!res.ok) return null;
+  return res.json();
 }
 
 export function subscribeJobEvents(

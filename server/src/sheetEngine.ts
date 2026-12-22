@@ -1611,7 +1611,8 @@ export async function generateThermalReceiptPdf(opts: {
   settings?: Partial<ShopSettings>;
 }): Promise<Buffer> {
   const widthMm = opts.widthMm === 58 ? 58 : 80;
-  const heightMm = 110;
+  const upiId = (opts.settings?.upiId || '').trim();
+  const heightMm = upiId ? 148 : 110;
   const widthPt = mmToPt(widthMm);
   const heightPt = mmToPt(heightMm);
   const marginX = mmToPt(widthMm === 58 ? 4 : 5);
@@ -1716,6 +1717,32 @@ export async function generateThermalReceiptPdf(opts: {
 
   drawRow('TOTAL', `${currency} ${total.toFixed(2)}`, bodySize + 2, bold, ink);
   drawRule();
+
+  if (upiId) {
+    const qs = new URLSearchParams({
+      pa: upiId,
+      pn: shopName,
+      cu: 'INR',
+      tn: `Job ${opts.jobId.slice(0, 8)}`,
+      am: total.toFixed(2),
+    });
+    const upiPng = await QRCode.toBuffer(`upi://pay?${qs.toString()}`, {
+      type: 'png',
+      margin: 1,
+      width: 240,
+    });
+    const qrImg = await pdfDoc.embedPng(upiPng);
+    const qrSize = mmToPt(widthMm === 58 ? 24 : 28);
+    page.drawImage(qrImg, {
+      x: (widthPt - qrSize) / 2,
+      y: curY - qrSize + 4,
+      width: qrSize,
+      height: qrSize,
+    });
+    curY -= qrSize + 6;
+    drawCentered('Scan to Pay via UPI', bodySize - 0.5, bold, ink);
+    drawCentered(upiId, Math.max(6, bodySize - 1.5), font, muted);
+  }
 
   drawCentered(footer, bodySize, font, muted);
   drawCentered('Thank you for visiting!', bodySize - 0.5, font, muted);

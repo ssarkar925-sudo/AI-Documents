@@ -224,6 +224,7 @@ function matchJobTokenEndpoint(method: string, fullPath: string): string | null 
     ['POST', /^\/api\/jobs\/([^/]+)\/render-sheet\/?$/],
     ['POST', /^\/api\/jobs\/([^/]+)\/submit\/?$/],
     ['GET', /^\/api\/jobs\/([^/]+)\/items\/[^/]+\/(proxy|processed)\/?$/],
+    ['POST', /^\/api\/jobs\/([^/]+)\/items\/[^/]+\/portal-export\/?$/],
     ['GET', /^\/api\/jobs\/([^/]+)\/events\/?$/],
     ['GET', /^\/api\/jobs\/([^/]+)\/receipt\.pdf\/?$/],
   ];
@@ -318,8 +319,33 @@ export function createApp(options: CreateAppOptions = {}) {
         receiptFooter: settings.receiptFooter,
         receiptWidthMm: settings.receiptWidthMm,
         jobTtlSeconds: settings.jobTtlSeconds,
+        upiId: settings.upiId || '',
         pricing,
       });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Public UPI payment QR for the shop's configured UPI ID only (no external pa override)
+  app.get('/api/public/upi-qr', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const settings = await shopStore.getSettings();
+      const upiId = (settings.upiId || '').trim();
+      if (!upiId) {
+        res.status(404).json({ error: 'Shop UPI ID is not configured' });
+        return;
+      }
+      const rawAm = Number(req.query.am ?? 0);
+      const amount = Number.isFinite(rawAm) && rawAm > 0 ? Math.min(100000, rawAm).toFixed(2) : '';
+      const note = String(req.query.tn ?? 'Print Order').replace(/[^\x20-\x7E]/g, '').slice(0, 40);
+      const qs = new URLSearchParams({ pa: upiId, pn: settings.shopName, cu: 'INR', tn: note });
+      if (amount) qs.set('am', amount);
+      const upiUri = `upi://pay?${qs.toString()}`;
+      const QRCode = (await import('qrcode')).default;
+      const qrDataUrl = await QRCode.toDataURL(upiUri, { margin: 1, width: 220 });
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ upiUri, upiId, qrDataUrl });
     } catch (err) {
       next(err);
     }

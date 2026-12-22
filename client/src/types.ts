@@ -234,6 +234,7 @@ export interface PublicShopInfo {
   receiptFooter: string;
   receiptWidthMm: 58 | 80;
   jobTtlSeconds: number;
+  upiId?: string;
   pricing: ShopPricing;
 }
 
@@ -243,6 +244,7 @@ export interface ShopSettings {
   receiptFooter: string;
   receiptWidthMm: 58 | 80;
   jobTtlSeconds: number;
+  upiId?: string;
   pinSource?: 'env' | 'ui' | 'none';
 }
 

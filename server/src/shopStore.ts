@@ -25,6 +25,7 @@ export const DEFAULT_SHOP_SETTINGS: ShopSettings = {
   receiptFooter: 'Customer files auto-wiped',
   receiptWidthMm: 80,
   jobTtlSeconds: 1800,
+  upiId: '',
 };
 
 export const DEFAULT_SHOP_PRICING: ShopPricing = {
@@ -397,8 +398,10 @@ export class ShopStore {
         p_receipt_footer: this.settings.receiptFooter,
         p_receipt_width_mm: this.settings.receiptWidthMm,
         p_job_ttl_seconds: this.settings.jobTtlSeconds,
+        p_upi_id: this.settings.upiId ?? '',
       });
     }
+    this.lastSyncedAt = Date.now();
     return { ...this.settings, pinSource: this.getPinSource() };
   }
 

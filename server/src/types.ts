@@ -252,6 +252,15 @@ export const ShopSettingsSchema = z.object({
   receiptFooter: z.string().trim().min(1).max(80).default('Customer files auto-wiped'),
   receiptWidthMm: z.union([z.literal(58), z.literal(80)]).default(80),
   jobTtlSeconds: z.number().int().min(300).max(7200).default(1800),
+  upiId: z
+    .string()
+    .trim()
+    .max(80)
+    .refine((v) => !v || /^[a-zA-Z0-9._-]{2,}@[a-zA-Z0-9.-]{2,}$/.test(v), {
+      message: 'Invalid UPI ID format (expected e.g. shopname@upi)',
+    })
+    .optional()
+    .default(''),
 });
 export const ShopSettingsPatchSchema = ShopSettingsSchema.partial();
 export type ShopSettings = z.infer<typeof ShopSettingsSchema> & {

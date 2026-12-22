@@ -281,6 +281,35 @@ describe('Public Self-Service Orders, Token Scoping & Standee PDF', () => {
       .get(`/api/jobs/${jobA}/receipt.pdf?preset=collage&copies=2`)
       .set('x-job-token', tokenA)
       .expect(200);
+    await request(app)
+      .post(`/api/jobs/${jobA}/items/${itemId}/portal-export`)
+      .set('x-job-token', tokenA)
+      .send({ targetMaxKb: 50 })
+      .expect(200);
+
+    // UPI QR endpoint returns 404 when unconfigured, then valid QR + receipt PDF after setting upiId
+    await request(app).get('/api/public/upi-qr?am=80&tn=Token-001').expect(404);
+    await request(app)
+      .put('/api/shop/settings')
+      .set('x-shop-pin', '4321')
+      .send({ upiId: 'bad-upi-format' })
+      .expect(400);
+    await request(app)
+      .put('/api/shop/settings')
+      .set('x-shop-pin', '4321')
+      .send({ upiId: 'docprint@upi' })
+      .expect(200);
+    const upiRes = await request(app)
+      .get('/api/public/upi-qr?am=80&tn=Token-001')
+      .expect(200);
+    expect(upiRes.body.upiUri).toContain('pa=docprint%40upi');
+    expect(upiRes.body.qrDataUrl).toMatch(/^data:image\/png;base64,/);
+    const upiReceipt = await request(app)
+      .get(`/api/jobs/${jobA}/receipt.pdf?preset=collage&copies=2`)
+      .set('x-job-token', tokenA)
+      .expect(200);
+    expect(Buffer.from(upiReceipt.body).subarray(0, 5).toString('ascii')).toBe('%PDF-');
+    expect(upiReceipt.body.length).toBeGreaterThan(2000);
 
     // Upload to jobB so we can verify sequential tokens #001 -> #002
     await request(app)

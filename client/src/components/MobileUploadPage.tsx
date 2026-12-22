@@ -6,6 +6,7 @@ import {
   Camera,
   CheckCircle2,
   CreditCard,
+  Download,
   FileText,
   FileUp,
   Image as ImageIcon,
@@ -26,7 +27,9 @@ import {
 import {
   apiUrl,
   fetchPublicShopInfo,
+  fetchUpiQr,
   getJob,
+  portalExportItem,
   processJobItems,
   registerJobToken,
   removeJobItem,
@@ -56,6 +59,96 @@ export interface MobileUploadPageProps {
 }
 
 type WizardStep = 1 | 2 | 3 | 4;
+type UiLang = 'en' | 'hi' | 'bn';
+
+const UI_COPY: Record<
+  UiLang,
+  {
+    autoDelete: string;
+    stepUpload: string;
+    stepEdit: string;
+    stepLayout: string;
+    stepSend: string;
+    uploadTitle: string;
+    uploadSub: string;
+    chooseFiles: string;
+    takePhoto: string;
+    sentTitle: string;
+    tokenLabel: string;
+    showToken: string;
+    estTotal: string;
+    startAnother: string;
+    sendOrder: string;
+    sendingOrder: string;
+    scanPayUpi: string;
+    openUpiApp: string;
+    portalDownload: string;
+  }
+> = {
+  en: {
+    autoDelete: 'Auto-deleted after print',
+    stepUpload: 'Upload',
+    stepEdit: 'Edit',
+    stepLayout: 'Layout',
+    stepSend: 'Send',
+    uploadTitle: 'Upload Photos or PDF',
+    uploadSub: 'Zero compression — send directly from your phone gallery or camera.',
+    chooseFiles: 'Choose Photos or PDF',
+    takePhoto: 'Take Photo with Camera',
+    sentTitle: 'Sent to Print Counter!',
+    tokenLabel: 'Your Order Token',
+    showToken: 'Show this token at the counter',
+    estTotal: 'Estimated Total',
+    startAnother: 'Start Another Print Order',
+    sendOrder: 'Send to Print Counter',
+    sendingOrder: 'Sending Order...',
+    scanPayUpi: 'Scan to Pay via UPI (Zero Fees)',
+    openUpiApp: 'Open UPI App to Pay',
+    portalDownload: 'Download Exam/Portal JPEG',
+  },
+  hi: {
+    autoDelete: 'प्रिंट के बाद अपने-आप डिलीट',
+    stepUpload: 'अपलोड',
+    stepEdit: 'एडिट',
+    stepLayout: 'लेआउट',
+    stepSend: 'भेजें',
+    uploadTitle: 'फोटो या PDF अपलोड करें',
+    uploadSub: 'बिना क्वालिटी घटाए सीधे फोन गैलरी या कैमरे से भेजें।',
+    chooseFiles: 'फोटो या PDF चुनें',
+    takePhoto: 'कैमरे से फोटो लें',
+    sentTitle: 'प्रिंट काउंटर पर भेज दिया गया!',
+    tokenLabel: 'आपका ऑर्डर टोकन',
+    showToken: 'काउंटर पर यह टोकन नंबर दिखाएँ',
+    estTotal: 'अनुमानित राशि',
+    startAnother: 'नया प्रिंट ऑर्डर शुरू करें',
+    sendOrder: 'प्रिंट काउंटर पर भेजें',
+    sendingOrder: 'भेज रहे हैं...',
+    scanPayUpi: 'UPI से भुगतान करें',
+    openUpiApp: 'UPI ऐप खोलें',
+    portalDownload: 'पोर्टल साइज JPEG डाउनलोड',
+  },
+  bn: {
+    autoDelete: 'প্রিন্টের পর স্বয়ংক্রিয়ভাবে মুছে যাবে',
+    stepUpload: 'আপলোড',
+    stepEdit: 'এডিট',
+    stepLayout: 'লেআউট',
+    stepSend: 'পাঠান',
+    uploadTitle: 'ছবি বা PDF আপলোড করুন',
+    uploadSub: 'গুণমান না কমিয়ে সরাসরি গ্যালারি বা ক্যামেরা থেকে পাঠান।',
+    chooseFiles: 'ছবি বা PDF বেছে নিন',
+    takePhoto: 'ক্যামেরা দিয়ে ছবি তুলুন',
+    sentTitle: 'প্রিন্ট কাউন্টারে পাঠানো হয়েছে!',
+    tokenLabel: 'আপনার অর্ডার টোকেন',
+    showToken: 'কাউন্টারে এই টোকেন নম্বরটি দেখান',
+    estTotal: 'আনুমানিক মোট',
+    startAnother: 'নতুন প্রিন্ট অর্ডার শুরু করুন',
+    sendOrder: 'প্রিন্ট কাউন্টারে পাঠান',
+    sendingOrder: 'পাঠানো হচ্ছে...',
+    scanPayUpi: 'UPI দিয়ে পেমেন্ট করুন',
+    openUpiApp: 'UPI অ্যাপ খুলুন',
+    portalDownload: 'পোর্টাল সাইজ JPEG ডাউনলোড',
+  },
+};
 
 interface StoredOrderSession {
   jobId: string;
@@ -208,6 +301,11 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
   const [initError, setInitError] = useState<string | null>(null);
 
   const [step, setStep] = useState<WizardStep>(1);
+  const [lang, setLang] = useState<UiLang>('en');
+  const [shopUpiId, setShopUpiId] = useState<string>('');
+  const [upiQr, setUpiQr] = useState<{ upiUri: string; upiId: string; qrDataUrl: string } | null>(null);
+  const [portalBusyKb, setPortalBusyKb] = useState<number | null>(null);
+  const [portalMsg, setPortalMsg] = useState<string | null>(null);
   const [slot, setSlot] = useState<SlotType | ''>('');
   const [items, setItems] = useState<JobItem[]>([]);
   const [uploading, setUploading] = useState<boolean>(false);
@@ -243,7 +341,10 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
     setEditingItemId(null);
     setEditorError(null);
     setError(null);
+    setSubmitting(false);
     setSubmittedOrder(null);
+    setUpiQr(null);
+    setPortalMsg(null);
     setCustomerName('');
     setNote('');
     setPreset('doc-clean-a4');
@@ -296,6 +397,7 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
           if (cancelled) return;
           if (info.shopName) setShopName(info.shopName);
           if (info.pricing) setPricing({ ...DEFAULT_PRICING, ...info.pricing });
+          if (typeof info.upiId === 'string') setShopUpiId(info.upiId.trim());
           if (info.jobTtlSeconds) {
             setTtlMinutes(Math.max(1, Math.round(info.jobTtlSeconds / 60)));
           }
@@ -574,6 +676,57 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
     [items]
   );
 
+  const t = UI_COPY[lang];
+  const firstImageItem = items.find((it) => !isPdfItem(it)) ?? null;
+
+  useEffect(() => {
+    if (!submittedOrder || !shopUpiId) {
+      setUpiQr(null);
+      return;
+    }
+    let cancelled = false;
+    fetchUpiQr(submittedOrder.estimatedTotal, `Token ${submittedOrder.tokenLabel}`)
+      .then((res) => {
+        if (!cancelled) setUpiQr(res);
+      })
+      .catch(() => {
+        if (!cancelled) setUpiQr(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [shopUpiId, submittedOrder]);
+
+  const handlePortalDownload = async (maxKb: 20 | 50) => {
+    if (!activeJobId || !firstImageItem) return;
+    setPortalBusyKb(maxKb);
+    setPortalMsg(null);
+    try {
+      const res = await portalExportItem(
+        activeJobId,
+        firstImageItem.itemId,
+        {
+          targetMaxKb: maxKb,
+          isSignature: maxKb === 20,
+        },
+        activeJobToken || undefined
+      );
+      const url = URL.createObjectURL(res.blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `portal-${maxKb}kb-${firstImageItem.itemId.slice(0, 6)}.jpg`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+      setPortalMsg(`Downloaded ${(res.sizeBytes / 1024).toFixed(1)} KB (${res.width}×${res.height} px)`);
+    } catch (err) {
+      setPortalMsg(err instanceof Error ? err.message : 'Portal download failed');
+    } finally {
+      setPortalBusyKb(null);
+    }
+  };
+
   const canGoNext = items.length > 0;
 
   return (
@@ -589,12 +742,34 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
               <h1 className="text-sm font-bold text-[#0F172A] truncate">{shopName}</h1>
               <div className="flex items-center gap-1 text-[11px] text-[#047857] font-medium">
                 <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">Auto-deleted after print</span>
+                <span className="truncate">{t.autoDelete}</span>
               </div>
             </div>
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            <div className="inline-flex rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] p-0.5 text-[10px] font-bold">
+              {(
+                [
+                  { id: 'en', label: 'EN' },
+                  { id: 'hi', label: 'हिं' },
+                  { id: 'bn', label: 'বাং' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setLang(opt.id)}
+                  className={`px-1.5 py-0.5 rounded ${
+                    lang === opt.id
+                      ? 'bg-[#2563EB] text-white'
+                      : 'text-[#475569] hover:text-[#0F172A]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
             {submittedOrder ? (
               <span className="text-xs font-mono font-bold px-2.5 py-1 rounded-lg bg-[#EFF6FF] border border-[#BFDBFE] text-[#1D4ED8]">
                 Token {submittedOrder.tokenLabel}
@@ -654,24 +829,24 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
 
             <div className="space-y-1">
               <p className="text-xs font-bold uppercase tracking-wider text-[#047857]">
-                Sent to Print Counter!
+                {t.sentTitle}
               </p>
               <div className="py-4 px-5 mt-2 rounded-2xl bg-[#0F172A] text-white shadow-md">
                 <p className="text-[11px] font-semibold uppercase tracking-widest text-[#94A3B8]">
-                  Your Order Token
+                  {t.tokenLabel}
                 </p>
                 <p className="text-5xl font-black tracking-tight font-mono mt-1">
                   {submittedOrder.tokenLabel}
                 </p>
                 <p className="text-xs font-medium text-[#CBD5E1] mt-2">
-                  Show this token at the counter
+                  {t.showToken}
                 </p>
               </div>
             </div>
 
             <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3.5 text-left space-y-2">
               <div className="flex items-center justify-between text-xs">
-                <span className="text-[#475569] font-medium">Estimated Total</span>
+                <span className="text-[#475569] font-medium">{t.estTotal}</span>
                 <span className="text-base font-extrabold text-[#0F172A]">
                   {sym}
                   {submittedOrder.estimatedTotal}
@@ -703,6 +878,53 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
               )}
             </div>
 
+            {upiQr && (
+              <div className="rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] p-3.5 space-y-2.5">
+                <p className="text-xs font-bold text-[#1D4ED8]">{t.scanPayUpi}</p>
+                <div className="mx-auto w-40 h-40 p-2 rounded-lg bg-[#FFFFFF] border border-[#E2E8F0] flex items-center justify-center">
+                  <img
+                    src={upiQr.qrDataUrl}
+                    alt={`UPI QR for ${upiQr.upiId}`}
+                    className="w-full h-full object-contain"
+                  />
+                </div>
+                <p className="text-[11px] font-mono text-[#334155]">{upiQr.upiId}</p>
+                <a
+                  href={upiQr.upiUri}
+                  className="inline-flex items-center justify-center gap-1.5 w-full py-2.5 px-3 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs font-bold"
+                >
+                  <span>{t.openUpiApp}</span>
+                </a>
+              </div>
+            )}
+
+            {firstImageItem && (
+              <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3 space-y-2 text-left">
+                <p className="text-[11px] font-bold text-[#0F172A]">{t.portalDownload}</p>
+                <div className="grid grid-cols-2 gap-2">
+                  {([50, 20] as const).map((kb) => (
+                    <button
+                      key={kb}
+                      type="button"
+                      disabled={portalBusyKb !== null}
+                      onClick={() => void handlePortalDownload(kb)}
+                      className="py-2 px-2.5 rounded-lg bg-[#FFFFFF] border border-[#E2E8F0] hover:border-[#2563EB] text-[11px] font-semibold text-[#0F172A] flex items-center justify-center gap-1 disabled:opacity-50"
+                    >
+                      {portalBusyKb === kb ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-[#2563EB]" />
+                      ) : (
+                        <Download className="w-3.5 h-3.5 text-[#2563EB]" />
+                      )}
+                      <span>{kb === 20 ? 'Sign <20 KB' : 'Photo <50 KB'}</span>
+                    </button>
+                  ))}
+                </div>
+                {portalMsg && (
+                  <p className="text-[11px] text-[#047857] font-medium">{portalMsg}</p>
+                )}
+              </div>
+            )}
+
             <div className="p-3 rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] flex items-center gap-2 text-left text-[11px] text-[#065F46]">
               <ShieldCheck className="w-4 h-4 shrink-0 text-[#059669]" />
               <span>
@@ -719,7 +941,7 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
               className="w-full py-3.5 px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-bold shadow-sm flex items-center justify-center gap-2"
             >
               <RefreshCw className="w-4 h-4" />
-              <span>Start Another Print Order</span>
+              <span>{t.startAnother}</span>
             </button>
           </div>
         )}
@@ -734,10 +956,10 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
             >
               {(
                 [
-                  { id: 1, label: 'Upload' },
-                  { id: 2, label: 'Edit' },
-                  { id: 3, label: 'Layout' },
-                  { id: 4, label: 'Send' },
+                  { id: 1, label: t.stepUpload },
+                  { id: 2, label: t.stepEdit },
+                  { id: 3, label: t.stepLayout },
+                  { id: 4, label: t.stepSend },
                 ] as const
               ).map((s) => {
                 const active = step === s.id;
@@ -794,10 +1016,8 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
               {step === 1 && (
                 <div className="space-y-4">
                   <div className="space-y-1">
-                    <h2 className="text-base font-bold text-[#0F172A]">Upload Photos or PDF</h2>
-                    <p className="text-xs text-[#475569]">
-                      Zero compression — send directly from your phone gallery or camera.
-                    </p>
+                    <h2 className="text-base font-bold text-[#0F172A]">{t.uploadTitle}</h2>
+                    <p className="text-xs text-[#475569]">{t.uploadSub}</p>
                   </div>
 
                   {/* Optional Tag */}
@@ -842,7 +1062,7 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                       ) : (
                         <FileUp className="w-5 h-5" />
                       )}
-                      <span>{uploading ? 'Uploading...' : 'Choose Photos / PDF'}</span>
+                      <span>{uploading ? 'Uploading...' : t.chooseFiles}</span>
                     </button>
 
                     <button
@@ -852,7 +1072,7 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                       className="w-full py-3 px-4 rounded-xl bg-[#F8FAFC] hover:bg-[#F1F5F9] text-[#0F172A] border border-[#E2E8F0] font-semibold text-sm flex items-center justify-center gap-2 disabled:opacity-50"
                     >
                       <Camera className="w-5 h-5 text-[#2563EB]" />
-                      <span>Take Photo</span>
+                      <span>{t.takePhoto}</span>
                     </button>
                   </div>
 
@@ -1541,7 +1761,7 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                       ) : (
                         <Send className="w-4 h-4" />
                       )}
-                      <span>{submitting ? 'Sending Order...' : 'Send to Print Counter'}</span>
+                      <span>{submitting ? t.sendingOrder : t.sendOrder}</span>
                     </button>
                   </div>
                 </div>

@@ -195,6 +195,7 @@ export const ShopDashboardModal: React.FC<ShopDashboardModalProps> = ({
                           receiptFooter: draftSettings.receiptFooter.trim(),
                           receiptWidthMm: draftSettings.receiptWidthMm,
                           jobTtlSeconds: draftSettings.jobTtlSeconds,
+                          upiId: (draftSettings.upiId ?? '').trim(),
                         });
                       } finally {
                         setSavingSettings(false);
@@ -240,20 +241,37 @@ export const ShopDashboardModal: React.FC<ShopDashboardModalProps> = ({
                   </div>
                 </div>
 
-                <div>
-                  <label className="block text-[11px] font-medium text-[#475569] mb-1">
-                    Receipt Footer Note
-                  </label>
-                  <input
-                    type="text"
-                    maxLength={160}
-                    value={draftSettings.receiptFooter}
-                    onChange={(e) =>
-                      setDraftSettings((prev) => ({ ...prev, receiptFooter: e.target.value }))
-                    }
-                    placeholder="Files auto-wipe after privacy timer."
-                    className="w-full rounded-md border border-[#E2E8F0] bg-[#FFFFFF] px-2.5 py-1.5 text-xs text-[#0F172A] focus:outline-none focus:border-[#2563EB]"
-                  />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] font-medium text-[#475569] mb-1">
+                      Receipt Footer Note
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={160}
+                      value={draftSettings.receiptFooter}
+                      onChange={(e) =>
+                        setDraftSettings((prev) => ({ ...prev, receiptFooter: e.target.value }))
+                      }
+                      placeholder="Files auto-wipe after privacy timer."
+                      className="w-full rounded-md border border-[#E2E8F0] bg-[#FFFFFF] px-2.5 py-1.5 text-xs text-[#0F172A] focus:outline-none focus:border-[#2563EB]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-[#475569] mb-1">
+                      UPI ID (Optional — Zero-Fee Payment QR)
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={80}
+                      value={draftSettings.upiId ?? ''}
+                      onChange={(e) =>
+                        setDraftSettings((prev) => ({ ...prev, upiId: e.target.value }))
+                      }
+                      placeholder="e.g. yourshop@upi"
+                      className="w-full rounded-md border border-[#E2E8F0] bg-[#FFFFFF] px-2.5 py-1.5 text-xs font-mono text-[#0F172A] focus:outline-none focus:border-[#2563EB]"
+                    />
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">

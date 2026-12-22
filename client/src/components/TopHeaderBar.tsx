@@ -229,12 +229,16 @@ export const TopHeaderBar: React.FC<TopHeaderBarProps> = ({
           title="Incoming Customer Orders Queue"
         >
           <ClipboardList className="w-3.5 h-3.5 text-[#2563EB]" />
-          <span className="hidden 2xl:inline">Orders</span>
-          {readyOrderCount > 0 && (
-            <span className="inline-flex items-center justify-center min-w-[16px] h-4 px-1 rounded-full bg-[#2563EB] text-white font-mono text-[10px] font-bold">
-              {readyOrderCount}
-            </span>
-          )}
+          <span>Orders</span>
+          <span
+            className={`inline-flex items-center justify-center min-w-[16px] h-4 px-1 rounded-full font-mono text-[10px] font-bold ${
+              readyOrderCount > 0
+                ? 'bg-[#2563EB] text-white'
+                : 'bg-[#E2E8F0] text-[#475569]'
+            }`}
+          >
+            {readyOrderCount}
+          </span>
         </button>
 
         <button

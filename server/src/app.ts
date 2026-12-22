@@ -24,6 +24,7 @@ import {
 import { ShopStore } from './shopStore.js';
 import { createSessionSigner } from './sessionSecurity.js';
 import { allowedBrowserOrigins, isAllowedBrowserOrigin } from './corsPolicy.js';
+import { RateLimiter } from './rateLimiter.js';
 import { generateSampleFiles } from './sampleGenerator.js';
 import {
   HttpError,
@@ -292,26 +293,10 @@ export function createApp(options: CreateAppOptions = {}) {
     });
   });
 
-  const pinAttempts = new Map<string, { count: number; resetAt: number }>();
-  const pinWindowMs = 5 * 60 * 1000;
-  const pinBlocked = (ip: string) => {
-    const attempt = pinAttempts.get(ip);
-    return Boolean(attempt && Date.now() < attempt.resetAt && attempt.count >= 10);
-  };
-  const recordPinFailure = (ip: string) => {
-    const now = Date.now();
-    if (pinAttempts.size >= 10000) {
-      for (const [key, value] of pinAttempts) if (value.resetAt <= now) pinAttempts.delete(key);
-      if (pinAttempts.size >= 10000 && !pinAttempts.has(ip)) {
-        pinAttempts.delete(pinAttempts.keys().next().value!);
-      }
-    }
-    const attempt = pinAttempts.get(ip);
-    pinAttempts.set(ip, attempt && now < attempt.resetAt
-      ? { count: attempt.count + 1, resetAt: attempt.resetAt }
-      : { count: 1, resetAt: now + pinWindowMs });
-  };
-  const publicOrderAttempts = new Map<string, { count: number; resetAt: number }>();
+  const rateLimiter = new RateLimiter();
+  const pinBlocked = async (ip: string) => !(await rateLimiter.hit('pin', ip, 'check', 10)).allowed;
+  const recordPinFailure = (ip: string) => rateLimiter.hit('pin', ip, 'consume', 10);
+  const resetPinFailures = (ip: string) => rateLimiter.hit('pin', ip, 'reset', 10);
 
   const resolveBaseUrl = (req: Request, requestedBase?: string): string => {
     const envPublicBaseUrl = process.env.PUBLIC_BASE_URL?.trim().replace(/\/+$/, '');
@@ -385,17 +370,12 @@ export function createApp(options: CreateAppOptions = {}) {
   app.post('/api/public/orders/start', async (req: Request, res: Response, next: NextFunction) => {
     try {
       const ip = req.ip || 'unknown';
-      const now = Date.now();
-      const windowMs = 5 * 60 * 1000;
-      const attempt = publicOrderAttempts.get(ip);
-      if (attempt && now < attempt.resetAt && attempt.count >= 20) {
+      const attempt = await rateLimiter.hit('public-order-start', ip, 'consume', 20);
+      if (!attempt.allowed) {
+        res.setHeader('Retry-After', String(attempt.retryAfter));
         res.status(429).json({ error: 'Too many order sessions started. Please wait a few minutes.' });
         return;
       }
-      publicOrderAttempts.set(ip, {
-        count: attempt && now < attempt.resetAt ? attempt.count + 1 : 1,
-        resetAt: attempt && now < attempt.resetAt ? attempt.resetAt : now + windowMs,
-      });
 
       const [settings, pricing] = await Promise.all([
         shopStore.getSettings(),
@@ -434,7 +414,7 @@ export function createApp(options: CreateAppOptions = {}) {
 
       const ip = req.ip || 'unknown';
       const now = Date.now();
-      if (pinBlocked(ip)) {
+      if (await pinBlocked(ip)) {
         res.status(429).json({ ok: false, error: 'Too many failed PIN attempts. Wait 5 minutes.' });
         return;
       }
@@ -442,7 +422,7 @@ export function createApp(options: CreateAppOptions = {}) {
       const provided = typeof req.body?.pin === 'string' ? req.body.pin.trim() : '';
       const valid = await shopStore.verifyCounterPin(provided);
       if (valid) {
-        pinAttempts.delete(ip);
+        await resetPinFailures(ip);
         const sessionToken = signSessionToken(now + 12 * 60 * 60 * 1000);
         res.cookie('docprint_session', sessionToken, {
           httpOnly: true,
@@ -454,7 +434,7 @@ export function createApp(options: CreateAppOptions = {}) {
         return;
       }
 
-      recordPinFailure(ip);
+      await recordPinFailure(ip);
       res.status(401).json({ ok: false, error: 'Invalid Shop PIN' });
     } catch (err) {
       next(err);
@@ -481,16 +461,16 @@ export function createApp(options: CreateAppOptions = {}) {
     const providedPin = req.get('x-shop-pin')?.trim() || '';
     if (providedPin) {
       const ip = req.ip || 'unknown';
-      if (pinBlocked(ip)) {
+      if (await pinBlocked(ip)) {
         res.status(429).json({ error: 'Too many failed PIN attempts. Wait 5 minutes.' });
         return;
       }
       if (await shopStore.verifyCounterPin(providedPin)) {
-        pinAttempts.delete(ip);
+        await resetPinFailures(ip);
         next();
         return;
       }
-      recordPinFailure(ip);
+      await recordPinFailure(ip);
     }
 
     // Strict per-job jobToken access (ONLY for that jobId and allowlisted endpoints, NEVER shop endpoints)

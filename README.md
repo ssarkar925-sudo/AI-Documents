@@ -6,6 +6,12 @@ Set `SESSION_SECRET` to a unique cryptographically random value of at least 32 b
 
 For a separate frontend and API, set `CORS_ALLOWED_ORIGINS` to the frontend origin or a comma-separated list of trusted origins. `PUBLIC_BASE_URL` is also accepted. Same-origin requests remain supported. For LAN development, add the frontend's LAN origin explicitly.
 
+### Shared rate limiting
+
+Production uses Supabase for PIN failures and public order-start limits. Apply both migrations in `supabase/migrations` before deploying, then set `SUPABASE_URL`, `SESSION_SECRET`, and the rate-limit credentials in the server environment. The rate-limit table stores HMAC hashes of client addresses and expiry times. RPC failures return HTTP 503 rather than silently allowing requests. Local development uses in-memory counters unless `RATE_LIMIT_BACKEND=supabase` is set. Rotate the session secret only when needed, since it also invalidates sessions and changes rate-limit keys.
+
+For least-privilege access, set `RATE_LIMIT_RPC_SECRET` with `SUPABASE_PUBLISHABLE_KEY` instead of a service-role key. Provision the SHA-256 hex digest of the 64-character random secret in `docprint_private.rate_limit_credential` as the singleton row. The scoped credential can only use the rate-limit RPC. A server-side `SUPABASE_SERVICE_ROLE_KEY` is also supported.
+
 Print-shop document, ID card, passport photo, and government-portal image workstation with 300 DPI PDF/JPEG imposition, ephemeral privacy wiping (30-minute TTL + one-click End & Wipe), and mobile QR intake.
 
 ## Local Quickstart

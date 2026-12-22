@@ -293,6 +293,24 @@ export function createApp(options: CreateAppOptions = {}) {
   });
 
   const pinAttempts = new Map<string, { count: number; resetAt: number }>();
+  const pinWindowMs = 5 * 60 * 1000;
+  const pinBlocked = (ip: string) => {
+    const attempt = pinAttempts.get(ip);
+    return Boolean(attempt && Date.now() < attempt.resetAt && attempt.count >= 10);
+  };
+  const recordPinFailure = (ip: string) => {
+    const now = Date.now();
+    if (pinAttempts.size >= 10000) {
+      for (const [key, value] of pinAttempts) if (value.resetAt <= now) pinAttempts.delete(key);
+      if (pinAttempts.size >= 10000 && !pinAttempts.has(ip)) {
+        pinAttempts.delete(pinAttempts.keys().next().value!);
+      }
+    }
+    const attempt = pinAttempts.get(ip);
+    pinAttempts.set(ip, attempt && now < attempt.resetAt
+      ? { count: attempt.count + 1, resetAt: attempt.resetAt }
+      : { count: 1, resetAt: now + pinWindowMs });
+  };
   const publicOrderAttempts = new Map<string, { count: number; resetAt: number }>();
 
   const resolveBaseUrl = (req: Request, requestedBase?: string): string => {
@@ -416,8 +434,7 @@ export function createApp(options: CreateAppOptions = {}) {
 
       const ip = req.ip || 'unknown';
       const now = Date.now();
-      const attempt = pinAttempts.get(ip);
-      if (attempt && now < attempt.resetAt && attempt.count >= 10) {
+      if (pinBlocked(ip)) {
         res.status(429).json({ ok: false, error: 'Too many failed PIN attempts. Wait 5 minutes.' });
         return;
       }
@@ -437,11 +454,7 @@ export function createApp(options: CreateAppOptions = {}) {
         return;
       }
 
-      const nextCount = attempt && now < attempt.resetAt ? attempt.count + 1 : 1;
-      pinAttempts.set(ip, {
-        count: nextCount,
-        resetAt: attempt && now < attempt.resetAt ? attempt.resetAt : now + 5 * 60 * 1000,
-      });
+      recordPinFailure(ip);
       res.status(401).json({ ok: false, error: 'Invalid Shop PIN' });
     } catch (err) {
       next(err);
@@ -465,14 +478,19 @@ export function createApp(options: CreateAppOptions = {}) {
       return;
     }
 
-    const providedPin =
-      req.get('x-shop-pin')?.trim() ||
-      (typeof req.query.pin === 'string' ? req.query.pin.trim() : '') ||
-      getCookieValue(req.headers.cookie, 'docprint_pin') ||
-      '';
-    if (providedPin && (await shopStore.verifyCounterPin(providedPin))) {
-      next();
-      return;
+    const providedPin = req.get('x-shop-pin')?.trim() || '';
+    if (providedPin) {
+      const ip = req.ip || 'unknown';
+      if (pinBlocked(ip)) {
+        res.status(429).json({ error: 'Too many failed PIN attempts. Wait 5 minutes.' });
+        return;
+      }
+      if (await shopStore.verifyCounterPin(providedPin)) {
+        pinAttempts.delete(ip);
+        next();
+        return;
+      }
+      recordPinFailure(ip);
     }
 
     // Strict per-job jobToken access (ONLY for that jobId and allowlisted endpoints, NEVER shop endpoints)

@@ -7,3 +7,5 @@ server/tmp-jobs/
 server/shop-config.json
 .vercel
 *.log
+
+.npm-cache/

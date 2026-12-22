@@ -22,6 +22,8 @@ import {
   renderSheetOutput,
 } from './sheetEngine.js';
 import { ShopStore } from './shopStore.js';
+import { createSessionSigner } from './sessionSecurity.js';
+import { allowedBrowserOrigins, isAllowedBrowserOrigin } from './corsPolicy.js';
 import { generateSampleFiles } from './sampleGenerator.js';
 import {
   HttpError,
@@ -249,7 +251,17 @@ export function createApp(options: CreateAppOptions = {}) {
   const app = express();
 
   app.set('trust proxy', 1);
-  app.use(cors());
+  const browserOrigins = allowedBrowserOrigins();
+  app.use((req, res, next) => {
+    const origin = req.get('origin');
+    const requestOrigin = `${req.protocol}://${req.get('host')}`;
+    if (origin && !isAllowedBrowserOrigin(origin, requestOrigin, browserOrigins)) {
+      res.status(403).json({ error: 'Origin not allowed' });
+      return;
+    }
+    next();
+  });
+  app.use(cors({ origin: true }));
   app.use(express.json({ limit: '50mb' }));
 
   const upload = multer({
@@ -391,30 +403,7 @@ export function createApp(options: CreateAppOptions = {}) {
     }
   });
 
-  const getSessionSigningKey = () =>
-    process.env.SESSION_SECRET?.trim() ||
-    crypto
-      .createHash('sha256')
-      .update(`docprint:${process.env.SHOP_PIN || process.env.BLOB_READ_WRITE_TOKEN || 'local-dev'}`)
-      .digest('hex');
-
-  const signSessionToken = (expiresAt: number): string => {
-    const payload = String(expiresAt);
-    const sig = crypto.createHmac('sha256', getSessionSigningKey()).update(payload).digest('hex');
-    return `${payload}.${sig}`;
-  };
-
-  const verifySessionToken = (token: string): boolean => {
-    const parts = token.split('.');
-    if (parts.length !== 2) return false;
-    const [payload, sig] = parts;
-    const exp = Number(payload);
-    if (!Number.isFinite(exp) || Date.now() > exp) return false;
-    const expected = crypto.createHmac('sha256', getSessionSigningKey()).update(payload).digest('hex');
-    const a = Buffer.from(sig);
-    const b = Buffer.from(expected);
-    return a.length === b.length && crypto.timingSafeEqual(a, b);
-  };
+  const { sign: signSessionToken, verify: verifySessionToken } = createSessionSigner();
 
   // Verify optional Shop PIN (rate-limited, signed session token)
   app.post('/api/auth/verify-pin', async (req: Request, res: Response, next: NextFunction) => {
@@ -440,6 +429,7 @@ export function createApp(options: CreateAppOptions = {}) {
         const sessionToken = signSessionToken(now + 12 * 60 * 60 * 1000);
         res.cookie('docprint_session', sessionToken, {
           httpOnly: true,
+          secure: process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL),
           sameSite: 'lax',
           path: '/api',
         });

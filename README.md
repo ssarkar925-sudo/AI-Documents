@@ -1,5 +1,11 @@
 # DocPrint Studio
 
+## Production security configuration
+
+Set `SESSION_SECRET` to a unique cryptographically random value of at least 32 bytes before starting the production server or deploying to Vercel. Generate one locally with `node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"` and store it in the deployment's secret environment variables. Changing it invalidates existing sessions.
+
+For a separate frontend and API, set `CORS_ALLOWED_ORIGINS` to the frontend origin or a comma-separated list of trusted origins. `PUBLIC_BASE_URL` is also accepted. Same-origin requests remain supported. For LAN development, add the frontend's LAN origin explicitly.
+
 Print-shop document, ID card, passport photo, and government-portal image workstation with 300 DPI PDF/JPEG imposition, ephemeral privacy wiping (30-minute TTL + one-click End & Wipe), and mobile QR intake.
 
 ## Local Quickstart

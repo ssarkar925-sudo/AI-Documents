@@ -528,6 +528,7 @@ export const ShopDashboardModal: React.FC<ShopDashboardModalProps> = ({
                   </label>
                   <input
                     type="number"
+                    aria-label={`${label} price`}
                     min={0}
                     max={10000}
                     value={draftPricing[key] ?? (key === 'collage' ? 40 : 0)}

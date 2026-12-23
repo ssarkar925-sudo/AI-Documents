@@ -1,14 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowLeftRight, ImagePlus } from 'lucide-react';
+import { COLLAGE_PAPER_MM, getCollageGridLayout } from '../collageLayout';
+import type { CollageTemplate } from '../types';
 
-export type CollagePreviewTemplate =
-  | '2-up'
-  | '3-hero'
-  | '4-grid'
-  | '6-grid'
-  | '9-grid'
-  | 'strip-4'
-  | 'polaroid-4';
+export type CollagePreviewTemplate = CollageTemplate;
 
 export interface CollagePreviewItem {
   itemId: string;
@@ -26,97 +21,6 @@ export interface CollagePreviewGridProps {
   paper?: 'A4' | '4x6' | '5x7' | 'Letter';
   onSwap?: (indexA: number, indexB: number) => void;
   compact?: boolean;
-}
-
-interface CellSlot {
-  index: number;
-  gridColumn?: string;
-  gridRow?: string;
-  isPolaroid?: boolean;
-}
-
-const PAPER_MM: Record<'A4' | '4x6' | '5x7' | 'Letter', { w: number; h: number }> = {
-  A4: { w: 210, h: 297 },
-  '4x6': { w: 101.6, h: 152.4 },
-  '5x7': { w: 127, h: 177.8 },
-  Letter: { w: 215.9, h: 279.4 },
-};
-
-function getTemplateLayout(
-  template: CollagePreviewTemplate,
-  orientation: 'portrait' | 'landscape'
-): { cols: number; rows: number; cells: CellSlot[]; isPolaroid?: boolean } {
-  const isLand = orientation === 'landscape';
-  switch (template) {
-    case '2-up':
-      return isLand
-        ? { cols: 2, rows: 1, cells: [{ index: 0 }, { index: 1 }] }
-        : { cols: 1, rows: 2, cells: [{ index: 0 }, { index: 1 }] };
-
-    case '3-hero':
-      return isLand
-        ? {
-            cols: 3,
-            rows: 2,
-            cells: [
-              { index: 0, gridColumn: '1 / 3', gridRow: '1 / 3' },
-              { index: 1, gridColumn: '3 / 4', gridRow: '1 / 2' },
-              { index: 2, gridColumn: '3 / 4', gridRow: '2 / 3' },
-            ],
-          }
-        : {
-            cols: 2,
-            rows: 3,
-            cells: [
-              { index: 0, gridColumn: '1 / 3', gridRow: '1 / 3' },
-              { index: 1, gridColumn: '1 / 2', gridRow: '3 / 4' },
-              { index: 2, gridColumn: '2 / 3', gridRow: '3 / 4' },
-            ],
-          };
-
-    case '4-grid':
-      return {
-        cols: 2,
-        rows: 2,
-        cells: Array.from({ length: 4 }, (_, index) => ({ index })),
-      };
-
-    case '6-grid':
-      return {
-        cols: isLand ? 3 : 2,
-        rows: isLand ? 2 : 3,
-        cells: Array.from({ length: 6 }, (_, index) => ({ index })),
-      };
-
-    case '9-grid':
-      return {
-        cols: 3,
-        rows: 3,
-        cells: Array.from({ length: 9 }, (_, index) => ({ index })),
-      };
-
-    case 'strip-4':
-      return isLand
-        ? {
-            cols: 4,
-            rows: 1,
-            cells: Array.from({ length: 4 }, (_, index) => ({ index })),
-          }
-        : {
-            cols: 1,
-            rows: 4,
-            cells: Array.from({ length: 4 }, (_, index) => ({ index })),
-          };
-
-    case 'polaroid-4':
-    default:
-      return {
-        cols: 2,
-        rows: 2,
-        isPolaroid: true,
-        cells: Array.from({ length: 4 }, (_, index) => ({ index, isPolaroid: true })),
-      };
-  }
 }
 
 export const CollagePreviewGrid: React.FC<CollagePreviewGridProps> = ({
@@ -138,10 +42,10 @@ export const CollagePreviewGrid: React.FC<CollagePreviewGridProps> = ({
     }
   }, [items.length, selectedIndex]);
 
-  const dims = PAPER_MM[paper] ?? PAPER_MM['4x6'];
+  const dims = COLLAGE_PAPER_MM[paper] ?? COLLAGE_PAPER_MM['4x6'];
   const sheetW = orientation === 'landscape' ? dims.h : dims.w;
   const sheetH = orientation === 'landscape' ? dims.w : dims.h;
-  const layout = getTemplateLayout(template, orientation);
+  const layout = getCollageGridLayout(template, orientation);
 
   // Convert mm gap to a visually accurate pixel preview scaled to sheet size
   const gapPx = Math.max(0, Math.round((gapMm / Math.min(sheetW, sheetH)) * (compact ? 220 : 280)));
@@ -170,7 +74,7 @@ export const CollagePreviewGrid: React.FC<CollagePreviewGridProps> = ({
         <div
           className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-medium flex items-center justify-between gap-2 ${
             selectedIndex !== null
-              ? 'bg-[#ECFDF5] border-[#93C5FD] text-[#065F46]'
+              ? 'bg-[#ECFDF5] border-[#059669] text-[#065F46]'
               : 'bg-[#FAF9F6] border-[#E5E1D8] text-[#57534E]'
           }`}
         >
@@ -243,7 +147,7 @@ export const CollagePreviewGrid: React.FC<CollagePreviewGridProps> = ({
                           className={`w-full h-full ${fitMode === 'fit' ? 'object-contain' : 'object-cover'}`}
                         />
                       ) : (
-                        <ImagePlus className="w-4 h-4 text-[#A8A29E]" />
+                        <ImagePlus className="w-4 h-4 text-[#78716C]" />
                       )}
                       {isFilled && (
                         <span className="absolute top-1 left-1 w-4 h-4 rounded-full bg-[#18181B]/70 text-white text-[9px] font-bold flex items-center justify-center">
@@ -271,7 +175,7 @@ export const CollagePreviewGrid: React.FC<CollagePreviewGridProps> = ({
                     isSelected
                       ? 'ring-2 ring-[#18181B] ring-offset-1 scale-[0.98]'
                       : interactive
-                        ? 'hover:ring-2 hover:ring-[#93C5FD] cursor-pointer'
+                        ? 'hover:ring-2 hover:ring-[#059669] cursor-pointer'
                         : 'cursor-default'
                   }`}
                 >
@@ -291,7 +195,7 @@ export const CollagePreviewGrid: React.FC<CollagePreviewGridProps> = ({
                       )}
                     </>
                   ) : (
-                    <div className="flex flex-col items-center gap-0.5 text-[#A8A29E]">
+                    <div className="flex flex-col items-center gap-0.5 text-[#78716C]">
                       <ImagePlus className="w-4 h-4" />
                       <span className="text-[9px] font-semibold">{cell.index + 1}</span>
                     </div>

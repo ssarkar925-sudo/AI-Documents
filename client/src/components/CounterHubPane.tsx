@@ -406,7 +406,15 @@ export const CounterHubPane: React.FC<CounterHubPaneProps> = ({
           {items.length === 0 ? (
             <div className="space-y-3">
               <div
+                role="button"
+                tabIndex={0}
                 onClick={onOpenFiles}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    onOpenFiles();
+                  }
+                }}
                 className="h-44 rounded-xl border border-dashed border-[#D6D1C7] hover:border-[#18181B] bg-[#FFFFFF] p-4 flex flex-col items-center justify-center text-center cursor-pointer transition-all"
               >
                 <div className="w-10 h-10 rounded-full bg-[#F4F2EC] text-[#18181B] flex items-center justify-center mb-2">
@@ -464,7 +472,15 @@ export const CounterHubPane: React.FC<CounterHubPaneProps> = ({
               return (
                 <div
                   key={item.itemId}
+                  role="button"
+                  tabIndex={0}
                   onClick={() => onSelectItem(item.itemId)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      onSelectItem(item.itemId);
+                    }
+                  }}
                   className={`group rounded-xl border p-2.5 cursor-pointer transition-all bg-[#FFFFFF] ${
                     isSelected
                       ? 'border-[#18181B] ring-1 ring-[#18181B]/10 shadow-[0_3px_10px_rgba(24,24,27,0.08)]'
@@ -480,7 +496,7 @@ export const CounterHubPane: React.FC<CounterHubPaneProps> = ({
                           className="w-full h-full object-contain"
                         />
                       ) : (
-                        <FileImage className="w-5 h-5 text-[#A8A29E]" />
+                        <FileImage className="w-5 h-5 text-[#78716C]" />
                       )}
                     </div>
 
@@ -496,7 +512,7 @@ export const CounterHubPane: React.FC<CounterHubPaneProps> = ({
                             onRemoveItem(item.itemId);
                           }}
                           aria-label={`Remove ${item.filename}`}
-                          className="p-0.5 rounded text-[#A8A29E] hover:text-[#B91C1C] hover:bg-[#FEF2F2]"
+                          className="p-0.5 rounded text-[#78716C] hover:text-[#B91C1C] hover:bg-[#FEF2F2]"
                         >
                           <X className="w-3.5 h-3.5" />
                         </button>

@@ -7,7 +7,7 @@ import {
   User,
   X,
 } from 'lucide-react';
-import { CustomerSession } from './CustomerQueueBar';
+import { CustomerSession } from '../types';
 
 interface TopHeaderBarProps {
   jobId: string;
@@ -75,7 +75,15 @@ export const TopHeaderBar: React.FC<TopHeaderBarProps> = ({
             return (
               <div
                 key={tab.id}
+                role="button"
+                tabIndex={0}
                 onClick={() => onSelectTab(tab.id)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    onSelectTab(tab.id);
+                  }
+                }}
                 className={`group flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold cursor-pointer border transition-all shrink-0 ${
                   isActive
                     ? 'bg-[#FFFFFF] text-[#18181B] border-[#18181B]/20 shadow-[0_1px_3px_rgba(24,24,27,0.06)]'

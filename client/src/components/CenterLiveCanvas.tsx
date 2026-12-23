@@ -3,7 +3,6 @@ import {
   Crop,
   Eye,
   FlipHorizontal2,
-  Grid,
   Loader2,
   Maximize2,
   RefreshCw,
@@ -41,7 +40,6 @@ interface CenterLiveCanvasProps {
   sheetPreviewLoading: boolean;
   sheetPreviewError: string | null;
   aiStatusText: string;
-  onChangeViewMode: (view: 'edit' | 'sheet') => void;
   onToggleHandles: () => void;
   onExitSplitCompare: () => void;
   onRefreshSheetPreview: () => void;
@@ -81,7 +79,6 @@ export const CenterLiveCanvas: React.FC<CenterLiveCanvasProps> = ({
   sheetPreviewLoading,
   sheetPreviewError,
   aiStatusText,
-  onChangeViewMode,
   onToggleHandles,
   onExitSplitCompare,
   onRefreshSheetPreview,
@@ -314,37 +311,8 @@ export const CenterLiveCanvas: React.FC<CenterLiveCanvasProps> = ({
 
   return (
     <main className="flex-1 min-w-0 min-h-0 studio-canvas-bg flex flex-col h-full overflow-hidden">
-      {/* Canvas Top Sub-Toolbar */}
-      <div className="min-h-11 shrink-0 bg-[#FFFFFF]/95 backdrop-blur-sm border-b border-[#E5E1D8] px-3 py-1.5 flex flex-wrap xl:flex-nowrap items-center justify-between gap-2 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-        {/* Edit View / Sheet Print Preview Tabs */}
-        <div className="flex items-center gap-1 bg-[#F4F2EC] p-0.5 rounded-lg border border-[#E5E1D8] shrink-0">
-          <button
-            type="button"
-            onClick={() => onChangeViewMode('edit')}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-md transition-all ${
-              viewMode === 'edit'
-                ? 'bg-[#FFFFFF] text-[#18181B] shadow-[0_1px_3px_rgba(15,23,42,0.08)] border border-[#E5E1D8]'
-                : 'text-[#57534E] hover:text-[#18181B]'
-            }`}
-          >
-            <Crop className="w-3.5 h-3.5 text-[#18181B]" />
-            <span>Edit View</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => onChangeViewMode('sheet')}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded transition-colors ${
-              viewMode === 'sheet'
-                ? 'bg-[#FFFFFF] text-[#18181B] shadow-sm border border-[#E5E1D8]'
-                : 'text-[#57534E] hover:text-[#18181B]'
-            }`}
-            title="300 DPI Sheet Print Preview (P)"
-          >
-            <Grid className="w-3.5 h-3.5 text-[#18181B]" />
-            <span>Sheet Print Preview (P)</span>
-          </button>
-        </div>
-
+      {/* Canvas Top Sub-Toolbar (mode tabs live once in App.tsx workspace strip) */}
+      <div className="min-h-10 shrink-0 bg-[#FFFFFF]/95 backdrop-blur-sm border-b border-[#E5E1D8] px-3 py-1.5 flex flex-wrap xl:flex-nowrap items-center justify-between gap-2 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
         {/* Cloud AI Status Pill */}
         <div className="flex items-center gap-2 shrink-0">
           <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium bg-[#FAF9F6] border border-[#E5E1D8] text-[#18181B]">
@@ -542,7 +510,7 @@ export const CenterLiveCanvas: React.FC<CenterLiveCanvasProps> = ({
       </div>
 
       {/* Main Desk Backdrop + Paper Canvas */}
-      <div className="flex-1 min-h-0 min-w-0 overflow-auto p-4 lg:p-6 flex flex-col items-center justify-center relative">
+      <div className="flex-1 min-h-0 min-w-0 overflow-auto p-4 lg:p-6 pb-24 flex flex-col items-center justify-center relative">
         {viewMode === 'sheet' ? (
           /* SHEET PRINT PREVIEW */
           <div className="flex flex-col items-center justify-center w-full h-full">
@@ -773,7 +741,7 @@ export const CenterLiveCanvas: React.FC<CenterLiveCanvasProps> = ({
                   >
                     <polygon
                       points={quad.map((p) => `${p.x * 100},${p.y * 100}`).join(' ')}
-                      fill="rgba(37, 99, 235, 0.08)"
+                      fill="rgba(24, 24, 27, 0.08)"
                       stroke="#18181B"
                       strokeWidth="0.6"
                       strokeDasharray="1.8 1.2"
@@ -863,6 +831,7 @@ export const CenterLiveCanvas: React.FC<CenterLiveCanvasProps> = ({
                 </span>
                 <input
                   type="range"
+                  aria-label="Straighten angle in degrees"
                   min={-15}
                   max={15}
                   step={0.5}

@@ -105,6 +105,10 @@ export interface PlacedCell {
   };
 }
 
+export type RenderSheetOptions = RenderSheetRequestInput & {
+  scalePercent?: number;
+};
+
 export interface SheetLayoutPlan {
   preset: PresetId;
   paper: PaperSize;
@@ -122,6 +126,8 @@ export interface SheetLayoutPlan {
   bgColor?: string;
   offsetXmm: number;
   offsetYmm: number;
+  scalePercent: number;
+  warnings?: string[];
   cells: PlacedCell[];
 }
 
@@ -340,49 +346,95 @@ function selectFrontBackItems(items: JobItem[]): { front: JobItem; back?: JobIte
   };
 }
 
+function getCollageSlotCapacity(template: CollageTemplate): number {
+  switch (template) {
+    case '2-up':
+      return 2;
+    case '3-hero':
+      return 3;
+    case '6-grid':
+      return 6;
+    case '9-grid':
+      return 9;
+    case 'strip-4':
+    case 'polaroid-4':
+    case '4-grid':
+    default:
+      return 4;
+  }
+}
+
 function applyPlanOffsets(
   plan: SheetLayoutPlan,
   offsetXmm = 0,
   offsetYmm = 0,
+  scalePercent = 100,
 ): SheetLayoutPlan {
-  if (offsetXmm === 0 && offsetYmm === 0) {
-    return plan;
+  const clampedScale = Math.max(90, Math.min(110, Number.isFinite(scalePercent) ? scalePercent : 100));
+  if (offsetXmm === 0 && offsetYmm === 0 && clampedScale === 100) {
+    return { ...plan, scalePercent: 100 };
   }
+  const s = clampedScale / 100;
+  const cx = plan.sheetWidthMm / 2;
+  const cy = plan.sheetHeightMm / 2;
+  const warnings = [...(plan.warnings ?? [])];
+  let clipped = false;
+
+  const cells = plan.cells.map((c) => {
+    const nx = cx + (c.xMm - cx) * s + offsetXmm;
+    const ny = cy + (c.yMm - cy) * s + offsetYmm;
+    const nw = c.wMm * s;
+    const nh = c.hMm * s;
+    if (nx < -0.05 || ny < -0.05 || nx + nw > plan.sheetWidthMm + 0.05 || ny + nh > plan.sheetHeightMm + 0.05) {
+      clipped = true;
+    }
+    return {
+      ...c,
+      xMm: nx,
+      yMm: ny,
+      wMm: nw,
+      hMm: nh,
+      xPx: mmToPx(nx),
+      yPx: mmToPx(ny),
+      wPx: mmToPx(nw),
+      hPx: mmToPx(nh),
+      xPt: mmToPt(nx),
+      yPt: mmToPt(ny),
+      wPt: mmToPt(nw),
+      hPt: mmToPt(nh),
+      ...(c.polaroidCard
+        ? {
+            polaroidCard: {
+              xMm: cx + (c.polaroidCard.xMm - cx) * s + offsetXmm,
+              yMm: cy + (c.polaroidCard.yMm - cy) * s + offsetYmm,
+              wMm: c.polaroidCard.wMm * s,
+              hMm: c.polaroidCard.hMm * s,
+            },
+          }
+        : {}),
+    };
+  });
+
+  if (clipped) {
+    warnings.push(`Scale (${clampedScale}%) or offset extends content outside sheet edges.`);
+  }
+
   return {
     ...plan,
     offsetXmm,
     offsetYmm,
-    cells: plan.cells.map((c) => {
-      const nx = c.xMm + offsetXmm;
-      const ny = c.yMm + offsetYmm;
-      return {
-        ...c,
-        xMm: nx,
-        yMm: ny,
-        xPx: mmToPx(nx),
-        yPx: mmToPx(ny),
-        xPt: mmToPt(nx),
-        yPt: mmToPt(ny),
-        ...(c.polaroidCard
-          ? {
-              polaroidCard: {
-                ...c.polaroidCard,
-                xMm: c.polaroidCard.xMm + offsetXmm,
-                yMm: c.polaroidCard.yMm + offsetYmm,
-              },
-            }
-          : {}),
-      };
-    }),
+    scalePercent: clampedScale,
+    ...(warnings.length > 0 ? { warnings } : {}),
+    cells,
   };
 }
 
 function buildTwoUpLandscapePlan(
   preset: PresetId,
-  req: RenderSheetRequestInput,
+  req: RenderSheetOptions,
   pairItems: JobItem[],
 ): SheetLayoutPlan {
-  const paper: PaperSize = req.paper === 'Letter' ? 'Letter' : 'A4';
+  const paper: PaperSize = req.paper ?? 'A4';
   const spec = PAPER_SPECS[paper];
   const borderless = req.borderless ?? false;
   const marginMm = borderless ? 0 : (req.marginMm ?? 5);
@@ -426,22 +478,24 @@ function buildTwoUpLandscapePlan(
     bleedMm: 0,
     cutMarks: req.cutMarks ?? true,
     borderless,
+    ...(req.collage?.bgColor ? { bgColor: req.collage.bgColor } : {}),
     offsetXmm: 0,
     offsetYmm: 0,
+    scalePercent: 100,
     cells,
   };
 }
 
 export function computeSheetLayout(
-  req: RenderSheetRequestInput,
+  req: RenderSheetOptions,
   selectedItems: JobItem[],
 ): SheetLayoutPlan {
   const plan = computeBaseSheetLayout(req, selectedItems);
-  return applyPlanOffsets(plan, req.offsetXmm ?? 0, req.offsetYmm ?? 0);
+  return applyPlanOffsets(plan, req.offsetXmm ?? 0, req.offsetYmm ?? 0, req.scalePercent ?? 100);
 }
 
 function computeBaseSheetLayout(
-  req: RenderSheetRequestInput,
+  req: RenderSheetOptions,
   selectedItems: JobItem[],
 ): SheetLayoutPlan {
   if (selectedItems.length === 0) {
@@ -463,72 +517,48 @@ function computeBaseSheetLayout(
     const { front, back: rawBack } = selectFrontBackItems(selectedItems);
     const back = pageLayout === 'single-side' ? undefined : rawBack;
 
+    const warnings: string[] = [];
     if (pageLayout === 'side-by-side' && back) {
-      if (paper === '4x6') {
-        const gapMm = 6;
-        const sheetW = spec.heightMm;
-        const sheetH = spec.widthMm;
-        const cardW = (sheetW - 2 * marginMm - gapMm) / 2;
-        const cardH = cardW * (CR80_HEIGHT_MM / CR80_WIDTH_MM);
-        const startX = marginMm;
-        const yMm = (sheetH - cardH) / 2;
+      const sideBySideGapMm = 8;
+      const sideBySideTotalW = CR80_WIDTH_MM * 2 + sideBySideGapMm;
+      if (paper !== '4x6' && spec.widthMm >= sideBySideTotalW + marginMm * 2) {
+        const startX = Math.max(marginMm, (spec.widthMm - sideBySideTotalW) / 2);
+        const yMm = (spec.heightMm - CR80_HEIGHT_MM) / 2;
         return {
           preset,
           paper,
-          orientation: 'landscape',
-          sheetWidthMm: sheetW,
-          sheetHeightMm: sheetH,
-          sheetWidthPx: spec.heightPx,
-          sheetHeightPx: spec.widthPx,
-          sheetWidthPt: spec.heightPt,
-          sheetHeightPt: spec.widthPt,
+          orientation: 'portrait',
+          sheetWidthMm: spec.widthMm,
+          sheetHeightMm: spec.heightMm,
+          sheetWidthPx: spec.widthPx,
+          sheetHeightPx: spec.heightPx,
+          sheetWidthPt: spec.widthPt,
+          sheetHeightPt: spec.heightPt,
           marginMm,
           bleedMm: 0,
           cutMarks: req.cutMarks ?? true,
           borderless: false,
           offsetXmm: 0,
           offsetYmm: 0,
+          scalePercent: 100,
           cells: [
-            makeCell(front, startX, yMm, cardW, cardH, req.fitMode ?? 'fit', 0, 'Front'),
-            makeCell(back, startX + cardW + gapMm, yMm, cardW, cardH, req.fitMode ?? 'fit', 0, 'Back'),
+            makeCell(front, startX, yMm, CR80_WIDTH_MM, CR80_HEIGHT_MM, req.fitMode ?? 'fit', 0, 'Front'),
+            makeCell(
+              back,
+              startX + CR80_WIDTH_MM + sideBySideGapMm,
+              yMm,
+              CR80_WIDTH_MM,
+              CR80_HEIGHT_MM,
+              req.fitMode ?? 'fit',
+              0,
+              'Back',
+            ),
           ],
         };
       }
-
-      const gapMm = 8;
-      const totalW = CR80_WIDTH_MM * 2 + gapMm;
-      const startX = Math.max(marginMm, (spec.widthMm - totalW) / 2);
-      const yMm = (spec.heightMm - CR80_HEIGHT_MM) / 2;
-      return {
-        preset,
-        paper,
-        orientation: 'portrait',
-        sheetWidthMm: spec.widthMm,
-        sheetHeightMm: spec.heightMm,
-        sheetWidthPx: spec.widthPx,
-        sheetHeightPx: spec.heightPx,
-        sheetWidthPt: spec.widthPt,
-        sheetHeightPt: spec.heightPt,
-        marginMm,
-        bleedMm: 0,
-        cutMarks: req.cutMarks ?? true,
-        borderless: false,
-        offsetXmm: 0,
-        offsetYmm: 0,
-        cells: [
-          makeCell(front, startX, yMm, CR80_WIDTH_MM, CR80_HEIGHT_MM, req.fitMode ?? 'fit', 0, 'Front'),
-          makeCell(
-            back,
-            startX + CR80_WIDTH_MM + gapMm,
-            yMm,
-            CR80_WIDTH_MM,
-            CR80_HEIGHT_MM,
-            req.fitMode ?? 'fit',
-            0,
-            'Back',
-          ),
-        ],
-      };
+      warnings.push(
+        `${paper} is too narrow for 1:1 side-by-side CR80 cards; using stacked portrait at exact 85.60×53.98 mm.`,
+      );
     }
 
     const gapMm = paper === '4x6' ? 8 : 10;
@@ -571,6 +601,8 @@ function computeBaseSheetLayout(
       borderless: false,
       offsetXmm: 0,
       offsetYmm: 0,
+      scalePercent: 100,
+      ...(warnings.length > 0 ? { warnings } : {}),
       cells,
     };
   }
@@ -586,7 +618,7 @@ function computeBaseSheetLayout(
     const items = pageLayout === 'single-side' ? selectedItems.slice(0, 1) : selectedItems.slice(0, 4);
 
     const maxColW = (spec.widthMm - 2 * marginMm - colGapMm) / 2;
-    const colW = Math.min(95, maxColW);
+    const colW = Math.min(CR80_WIDTH_MM, maxColW);
     const leftX = spec.widthMm / 2 - colGapMm / 2 - colW;
     const rightX = spec.widthMm / 2 + colGapMm / 2;
 
@@ -594,7 +626,7 @@ function computeBaseSheetLayout(
       const iw = item.processedWidth ?? item.width ?? 856;
       const ih = item.processedHeight ?? item.height ?? 540;
       const naturalH = colW * (ih / Math.max(1, iw));
-      return Math.max(45, Math.min(maxH, naturalH));
+      return Math.max(1, Math.min(maxH, naturalH));
     };
 
     const cells: PlacedCell[] = [];
@@ -664,6 +696,7 @@ function computeBaseSheetLayout(
       borderless: false,
       offsetXmm: 0,
       offsetYmm: 0,
+      scalePercent: 100,
       cells,
     };
   }
@@ -723,6 +756,7 @@ function computeBaseSheetLayout(
       borderless: false,
       offsetXmm: 0,
       offsetYmm: 0,
+      scalePercent: 100,
       cells,
     };
   }
@@ -766,6 +800,7 @@ function computeBaseSheetLayout(
       borderless,
       offsetXmm: 0,
       offsetYmm: 0,
+      scalePercent: 100,
       cells: [makeCell(primaryItem, marginMm, marginMm, wMm, hMm, fitMode, bleedMm)],
     };
   }
@@ -824,6 +859,7 @@ function computeBaseSheetLayout(
       bgColor,
       offsetXmm: 0,
       offsetYmm: 0,
+      scalePercent: 100,
       cells,
     };
   }
@@ -861,6 +897,7 @@ function computeBaseSheetLayout(
         borderless,
         offsetXmm: 0,
         offsetYmm: 0,
+        scalePercent: 100,
         cells: [
           makeCell(front, marginMm, marginMm, usableW, usableH, 'fit', 0, 'Left'),
           makeCell(side2, marginMm + usableW + gapMm, marginMm, usableW, usableH, 'fit', 0, 'Right'),
@@ -895,6 +932,7 @@ function computeBaseSheetLayout(
         borderless,
         offsetXmm: 0,
         offsetYmm: 0,
+        scalePercent: 100,
         cells: [
           makeCell(front, marginMm, marginMm, usableW, usableH, 'fit', 0, 'Front'),
           makeCell(
@@ -930,6 +968,7 @@ function computeBaseSheetLayout(
       borderless,
       offsetXmm: 0,
       offsetYmm: 0,
+      scalePercent: 100,
       cells: [makeCell(front, marginMm, marginMm, wMm, hMm, fitMode, 0)],
     };
   }
@@ -985,11 +1024,16 @@ function computeBaseSheetLayout(
     borderless,
     offsetXmm: 0,
     offsetYmm: 0,
+    scalePercent: 100,
     cells,
   };
 }
 
-async function prepareCellRaster(cell: PlacedCell, bgColor = '#FFFFFF'): Promise<Buffer> {
+async function prepareCellRaster(
+  cell: PlacedCell,
+  bgColor = '#FFFFFF',
+  outputFormat: 'png' | 'jpeg' = 'png',
+): Promise<Buffer> {
   const srcPath = cell.item.processedPath ?? cell.item.originalPath;
   const srcBuf = await fs.readFile(srcPath);
   const bleedPx = mmToPx(cell.bleedMm);
@@ -997,18 +1041,19 @@ async function prepareCellRaster(cell: PlacedCell, bgColor = '#FFFFFF'): Promise
   const targetH = Math.max(1, cell.hPx + bleedPx * 2);
   const flattenBg = cell.polaroidCard ? '#FFFFFF' : bgColor;
 
-  const resized = await sharp(srcBuf)
+  const pipeline = sharp(srcBuf)
     .rotate()
     .toColorspace('srgb')
     .flatten({ background: flattenBg })
     .resize(targetW, targetH, {
       fit: cell.fitMode === 'fill' ? 'cover' : 'contain',
       background: flattenBg,
-    })
-    .png()
-    .toBuffer();
+    });
 
-  return resized;
+  if (outputFormat === 'jpeg') {
+    return pipeline.jpeg({ quality: 92 }).toBuffer();
+  }
+  return pipeline.png().toBuffer();
 }
 
 export function buildCutMarksSvg(plan: SheetLayoutPlan): string {
@@ -1089,8 +1134,9 @@ export function buildCutMarksSvg(plan: SheetLayoutPlan): string {
 async function appendPlanPageToPdf(
   pdfDoc: PDFDocument,
   plan: SheetLayoutPlan,
-  getCellBuffer: (cell: PlacedCell) => Promise<Buffer>,
+  getCellBuffer: (cell: PlacedCell, format: 'png' | 'jpeg') => Promise<Buffer>,
   embeddedCache: Map<string, Awaited<ReturnType<typeof pdfDoc.embedPng>>>,
+  dropCacheAfterEmbed?: (key: string) => void,
 ): Promise<void> {
   const page = pdfDoc.addPage([plan.sheetWidthPt, plan.sheetHeightPt]);
 
@@ -1124,12 +1170,14 @@ async function appendPlanPageToPdf(
     }
 
     const bgKey = cell.polaroidCard ? '#FFFFFF' : (plan.bgColor ?? '#FFFFFF');
-    const key = `${cell.item.itemId}:${cell.wPx}x${cell.hPx}:${cell.fitMode}:${cell.bleedMm}:${bgKey}`;
+    const key = `${cell.item.itemId}:${cell.wPx}x${cell.hPx}:${cell.fitMode}:${cell.bleedMm}:${bgKey}:jpeg`;
     let embedded = embeddedCache.get(key);
     if (!embedded) {
-      const pngBuf = await getCellBuffer(cell);
-      embedded = await pdfDoc.embedPng(pngBuf);
+      const imgBuf = await getCellBuffer(cell, 'jpeg');
+      const isJpeg = imgBuf.length >= 2 && imgBuf[0] === 0xff && imgBuf[1] === 0xd8;
+      embedded = isJpeg ? await pdfDoc.embedJpg(imgBuf) : await pdfDoc.embedPng(imgBuf);
       embeddedCache.set(key, embedded);
+      dropCacheAfterEmbed?.(key);
     }
 
     const bleedPt = mmToPt(cell.bleedMm);
@@ -1183,7 +1231,7 @@ async function appendPlanPageToPdf(
     if (plan.orientation === 'portrait' && plan.cells.length === 2 &&
         (plan.preset === 'doc-clean-a4' || plan.preset === 'doc-color-a4')) {
       const marginPt = mmToPt(plan.marginMm);
-      const midY = plan.sheetHeightPt / 2 + mmToPt(plan.offsetYmm);
+      const midY = plan.sheetHeightPt / 2 - mmToPt(plan.offsetYmm);
       page.drawLine({
         start: { x: marginPt, y: midY },
         end: { x: plan.sheetWidthPt - marginPt, y: midY },
@@ -1211,7 +1259,7 @@ async function appendPlanPageToPdf(
 
 export async function renderSheetOutput(
   job: JobRecord,
-  req: RenderSheetRequestInput,
+  req: RenderSheetOptions,
 ): Promise<{
   buffer: Buffer;
   contentType: string;
@@ -1232,16 +1280,19 @@ export async function renderSheetOutput(
 
   const plan = computeSheetLayout(req, selectedItems);
 
-  // Deduplicate cell raster generation by (itemId + dimensions + fitMode + bleed + bg)
+  // Deduplicate cell raster generation by (itemId + dimensions + fitMode + bleed + bg + format)
   const rasterCache = new Map<string, Buffer>();
-  const getCellBuffer = async (cell: PlacedCell) => {
+  const getCellBuffer = async (cell: PlacedCell, outputFormat: 'png' | 'jpeg' = 'png') => {
     const bgKey = cell.polaroidCard ? '#FFFFFF' : (plan.bgColor ?? '#FFFFFF');
-    const key = `${cell.item.itemId}:${cell.wPx}x${cell.hPx}:${cell.fitMode}:${cell.bleedMm}:${bgKey}`;
+    const key = `${cell.item.itemId}:${cell.wPx}x${cell.hPx}:${cell.fitMode}:${cell.bleedMm}:${bgKey}:${outputFormat}`;
     const existing = rasterCache.get(key);
     if (existing) return existing;
-    const buf = await prepareCellRaster(cell, bgKey);
+    const buf = await prepareCellRaster(cell, bgKey, outputFormat);
     rasterCache.set(key, buf);
     return buf;
+  };
+  const dropCachedRaster = (key: string) => {
+    rasterCache.delete(key);
   };
 
   if (req.format === 'batch-pdf') {
@@ -1249,24 +1300,38 @@ export async function renderSheetOutput(
     const embeddedCache = new Map<string, Awaited<ReturnType<typeof pdfDoc.embedPng>>>();
     const offsetX = req.offsetXmm ?? 0;
     const offsetY = req.offsetYmm ?? 0;
+    const scalePercent = req.scalePercent ?? 100;
+    const preset = req.preset ?? 'doc-clean-a4';
     const pagePlans: SheetLayoutPlan[] = [];
 
     if (req.pack2UpPerSheet) {
       for (let i = 0; i < selectedItems.length; i += 2) {
         const pair = selectedItems.slice(i, i + 2);
         const pagePlan = applyPlanOffsets(
-          buildTwoUpLandscapePlan(req.preset ?? 'doc-clean-a4', req, pair),
+          buildTwoUpLandscapePlan(preset, req, pair),
           offsetX,
           offsetY,
+          scalePercent,
         );
         pagePlans.push(pagePlan);
-        await appendPlanPageToPdf(pdfDoc, pagePlan, getCellBuffer, embeddedCache);
+        await appendPlanPageToPdf(pdfDoc, pagePlan, getCellBuffer, embeddedCache, dropCachedRaster);
+        rasterCache.clear();
+      }
+    } else if (preset === 'collage') {
+      const slotCapacity = getCollageSlotCapacity(req.collage?.template ?? '4-grid');
+      for (let i = 0; i < selectedItems.length; i += slotCapacity) {
+        const chunk = selectedItems.slice(i, i + slotCapacity);
+        const pagePlan = computeSheetLayout(req, chunk);
+        pagePlans.push(pagePlan);
+        await appendPlanPageToPdf(pdfDoc, pagePlan, getCellBuffer, embeddedCache, dropCachedRaster);
+        rasterCache.clear();
       }
     } else {
       for (const item of selectedItems) {
         const pagePlan = computeSheetLayout(req, [item]);
         pagePlans.push(pagePlan);
-        await appendPlanPageToPdf(pdfDoc, pagePlan, getCellBuffer, embeddedCache);
+        await appendPlanPageToPdf(pdfDoc, pagePlan, getCellBuffer, embeddedCache, dropCachedRaster);
+        rasterCache.clear();
       }
     }
 
@@ -1283,7 +1348,8 @@ export async function renderSheetOutput(
   if (req.format === 'pdf') {
     const pdfDoc = await PDFDocument.create();
     const embeddedCache = new Map<string, Awaited<ReturnType<typeof pdfDoc.embedPng>>>();
-    await appendPlanPageToPdf(pdfDoc, plan, getCellBuffer, embeddedCache);
+    await appendPlanPageToPdf(pdfDoc, plan, getCellBuffer, embeddedCache, dropCachedRaster);
+    rasterCache.clear();
 
     const pdfBytes = await pdfDoc.save();
     return {
@@ -1342,40 +1408,35 @@ export async function renderSheetOutput(
     composites.push({ input: finalBuf, left, top });
   }
 
-  if (req.format === 'preview-png' || plan.cutMarks) {
-    if (req.format === 'preview-png' || plan.cutMarks) {
-      // Draw cut marks on preview-png; on jpeg draw subtle marks only if cutMarks is true
-      const svg = buildCutMarksSvg(plan);
-      if (req.format === 'preview-png') {
-        composites.push({ input: Buffer.from(svg), left: 0, top: 0 });
-      } else if (plan.cutMarks) {
-        // For JPEG print export, omit dashed safe-margin rectangle and keep clean corner ticks only
-        const tickPx = mmToPx(3.5);
-        const offsetPx = mmToPx(0.8);
-        const ticks: string[] = [];
-        for (const c of plan.cells) {
-          const fitted = c.polaroidCard ?? getFittedContentBoundsMm(c);
-          const x1 = mmToPx(fitted.xMm);
-          const y1 = mmToPx(fitted.yMm);
-          const x2 = mmToPx(fitted.xMm + fitted.wMm);
-          const y2 = mmToPx(fitted.yMm + fitted.hMm);
-          ticks.push(
-            `<line x1="${x1 - offsetPx - tickPx}" y1="${y1}" x2="${x1 - offsetPx}" y2="${y1}" stroke="#64748b" stroke-width="1" />`,
-            `<line x1="${x1}" y1="${y1 - offsetPx - tickPx}" x2="${x1}" y2="${y1 - offsetPx}" stroke="#64748b" stroke-width="1" />`,
-            `<line x1="${x2 + offsetPx}" y1="${y1}" x2="${x2 + offsetPx + tickPx}" y2="${y1}" stroke="#64748b" stroke-width="1" />`,
-            `<line x1="${x2}" y1="${y1 - offsetPx - tickPx}" x2="${x2}" y2="${y1 - offsetPx}" stroke="#64748b" stroke-width="1" />`,
-            `<line x1="${x1 - offsetPx - tickPx}" y1="${y2}" x2="${x1 - offsetPx}" y2="${y2}" stroke="#64748b" stroke-width="1" />`,
-            `<line x1="${x1}" y1="${y2 + offsetPx}" x2="${x1}" y2="${y2 + offsetPx + tickPx}" stroke="#64748b" stroke-width="1" />`,
-            `<line x1="${x2 + offsetPx}" y1="${y2}" x2="${x2 + offsetPx + tickPx}" y2="${y2}" stroke="#64748b" stroke-width="1" />`,
-            `<line x1="${x2}" y1="${y2 + offsetPx}" x2="${x2}" y2="${y2 + offsetPx + tickPx}" stroke="#64748b" stroke-width="1" />`,
-          );
-        }
-        const jpegTicksSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="${plan.sheetWidthPx}" height="${plan.sheetHeightPx}">${ticks.join(
-          '',
-        )}</svg>`;
-        composites.push({ input: Buffer.from(jpegTicksSvg), left: 0, top: 0 });
-      }
+  if (req.format === 'preview-png') {
+    const svg = buildCutMarksSvg(plan);
+    composites.push({ input: Buffer.from(svg), left: 0, top: 0 });
+  } else if (plan.cutMarks) {
+    // For JPEG print export, omit dashed safe-margin rectangle and keep clean corner ticks only
+    const tickPx = mmToPx(3.5);
+    const offsetPx = mmToPx(0.8);
+    const ticks: string[] = [];
+    for (const c of plan.cells) {
+      const fitted = c.polaroidCard ?? getFittedContentBoundsMm(c);
+      const x1 = mmToPx(fitted.xMm);
+      const y1 = mmToPx(fitted.yMm);
+      const x2 = mmToPx(fitted.xMm + fitted.wMm);
+      const y2 = mmToPx(fitted.yMm + fitted.hMm);
+      ticks.push(
+        `<line x1="${x1 - offsetPx - tickPx}" y1="${y1}" x2="${x1 - offsetPx}" y2="${y1}" stroke="#64748b" stroke-width="1" />`,
+        `<line x1="${x1}" y1="${y1 - offsetPx - tickPx}" x2="${x1}" y2="${y1 - offsetPx}" stroke="#64748b" stroke-width="1" />`,
+        `<line x1="${x2 + offsetPx}" y1="${y1}" x2="${x2 + offsetPx + tickPx}" y2="${y1}" stroke="#64748b" stroke-width="1" />`,
+        `<line x1="${x2}" y1="${y1 - offsetPx - tickPx}" x2="${x2}" y2="${y1 - offsetPx}" stroke="#64748b" stroke-width="1" />`,
+        `<line x1="${x1 - offsetPx - tickPx}" y1="${y2}" x2="${x1 - offsetPx}" y2="${y2}" stroke="#64748b" stroke-width="1" />`,
+        `<line x1="${x1}" y1="${y2 + offsetPx}" x2="${x1}" y2="${y2 + offsetPx + tickPx}" stroke="#64748b" stroke-width="1" />`,
+        `<line x1="${x2 + offsetPx}" y1="${y2}" x2="${x2 + offsetPx + tickPx}" y2="${y2}" stroke="#64748b" stroke-width="1" />`,
+        `<line x1="${x2}" y1="${y2 + offsetPx}" x2="${x2}" y2="${y2 + offsetPx + tickPx}" stroke="#64748b" stroke-width="1" />`,
+      );
     }
+    const jpegTicksSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="${plan.sheetWidthPx}" height="${plan.sheetHeightPx}">${ticks.join(
+      '',
+    )}</svg>`;
+    composites.push({ input: Buffer.from(jpegTicksSvg), left: 0, top: 0 });
   }
 
   const bgRgb = hexToRgb255(plan.bgColor);
@@ -1599,6 +1660,102 @@ const RECEIPT_PRESET_DETAILS = (
   }
 };
 
+function mapCurrencyToIso4217(raw?: string): string {
+  const trimmed = (raw || '').trim();
+  if (/^[A-Za-z]{3}$/.test(trimmed)) return trimmed.toUpperCase();
+  const upper = trimmed.toUpperCase();
+  if (trimmed === '₹' || upper === 'RS' || upper === 'RS.' || upper === 'INR') return 'INR';
+  if (trimmed === '$' || upper === 'US$' || upper === 'USD') return 'USD';
+  if (trimmed === '€' || upper === 'EUR') return 'EUR';
+  if (trimmed === '£' || upper === 'GBP') return 'GBP';
+  if (trimmed === '¥' || upper === 'JPY') return 'JPY';
+  if (upper === 'AED' || upper === 'DH' || upper === 'DHS') return 'AED';
+  if (upper === 'SAR') return 'SAR';
+  if (upper === 'SGD' || upper === 'S$') return 'SGD';
+  if (upper === 'AUD' || upper === 'A$') return 'AUD';
+  if (upper === 'CAD' || upper === 'C$') return 'CAD';
+  if (trimmed === '৳' || upper === 'BDT') return 'BDT';
+  if (upper === 'NPR' || upper === 'NRS') return 'NPR';
+  if (upper === 'PKR') return 'PKR';
+  if (upper === 'LKR') return 'LKR';
+  return 'INR';
+}
+
+function wrapReceiptText(
+  text: string,
+  f: Awaited<ReturnType<PDFDocument['embedFont']>>,
+  size: number,
+  maxWidth: number,
+  maxLines = 3,
+): string[] {
+  const trimmed = text.trim();
+  if (!trimmed) return [];
+  if (f.widthOfTextAtSize(trimmed, size) <= maxWidth) return [trimmed];
+
+  const lines: string[] = [];
+  const words = trimmed.split(/\s+/);
+  let current = '';
+
+  const pushWrappedToken = (token: string) => {
+    let remaining = token;
+    while (remaining.length > 0) {
+      if (lines.length >= maxLines - 1) {
+        let truncated = remaining;
+        while (truncated.length > 1 && f.widthOfTextAtSize(`${truncated}...`, size) > maxWidth) {
+          truncated = truncated.slice(0, -1);
+        }
+        lines.push(`${truncated}...`);
+        return false;
+      }
+      let take = remaining.length;
+      while (take > 1 && f.widthOfTextAtSize(remaining.slice(0, take), size) > maxWidth) {
+        take--;
+      }
+      lines.push(remaining.slice(0, take));
+      remaining = remaining.slice(take);
+    }
+    return true;
+  };
+
+  for (const word of words) {
+    const candidate = current ? `${current} ${word}` : word;
+    if (f.widthOfTextAtSize(candidate, size) <= maxWidth) {
+      current = candidate;
+      continue;
+    }
+    if (current) {
+      lines.push(current);
+      current = '';
+      if (lines.length >= maxLines) {
+        let last = lines[maxLines - 1];
+        while (last.length > 1 && f.widthOfTextAtSize(`${last}...`, size) > maxWidth) {
+          last = last.slice(0, -1);
+        }
+        lines[maxLines - 1] = `${last}...`;
+        return lines;
+      }
+    }
+    if (f.widthOfTextAtSize(word, size) <= maxWidth) {
+      current = word;
+    } else {
+      const ok = pushWrappedToken(word);
+      if (!ok) return lines;
+    }
+  }
+  if (current) {
+    if (lines.length >= maxLines) {
+      let last = lines[maxLines - 1];
+      while (last.length > 1 && f.widthOfTextAtSize(`${last}...`, size) > maxWidth) {
+        last = last.slice(0, -1);
+      }
+      lines[maxLines - 1] = `${last}...`;
+    } else {
+      lines.push(current);
+    }
+  }
+  return lines;
+}
+
 /**
  * Generates an exact 58mm or 80mm thermal shop receipt PDF (pure ASCII / WinAnsi safe).
  */
@@ -1612,39 +1769,70 @@ export async function generateThermalReceiptPdf(opts: {
 }): Promise<Buffer> {
   const widthMm = opts.widthMm === 58 ? 58 : 80;
   const upiId = (opts.settings?.upiId || '').trim();
-  const heightMm = upiId ? 148 : 110;
   const widthPt = mmToPt(widthMm);
-  const heightPt = mmToPt(heightMm);
   const marginX = mmToPt(widthMm === 58 ? 4 : 5);
   const usableW = widthPt - marginX * 2;
 
   const pdfDoc = await PDFDocument.create();
-  const page = pdfDoc.addPage([widthPt, heightPt]);
   const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
   const bold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
+
+  const titleSize = widthMm === 58 ? 11 : 12.5;
+  const bodySize = widthMm === 58 ? 7.5 : 8.5;
+  const subtitleSize = bodySize - 1;
+  const upiSize = Math.max(6, bodySize - 1.5);
+
+  const shopName = sanitizePdfText(opts.settings?.shopName || 'DocPrint Studio', 'DocPrint Studio');
+  const subtitle = sanitizePdfText(
+    opts.settings?.receiptSubtitle || 'PRINT & DOCUMENT COUNTER',
+    'PRINT & DOCUMENT COUNTER',
+  );
+  const footer = sanitizePdfText(
+    opts.settings?.receiptFooter || 'Customer files auto-wiped',
+    'Customer files auto-wiped',
+  );
+
+  const shopNameLines = wrapReceiptText(shopName, bold, titleSize, usableW, 3);
+  const subtitleLines = wrapReceiptText(subtitle, font, subtitleSize, usableW, 2);
+  const upiLines = upiId ? wrapReceiptText(upiId, font, upiSize, usableW, 2) : [];
+  const footerLines = wrapReceiptText(footer, font, bodySize, usableW, 3);
+  const extraLines =
+    Math.max(0, shopNameLines.length - 1) +
+    Math.max(0, subtitleLines.length - 1) +
+    Math.max(0, upiLines.length - 1) +
+    Math.max(0, footerLines.length - 1);
+
+  const baseHeightMm = upiId ? 148 : 110;
+  const heightMm = baseHeightMm + extraLines * 5;
+  const heightPt = mmToPt(heightMm);
+  const page = pdfDoc.addPage([widthPt, heightPt]);
 
   const ink = rgb(0.08, 0.1, 0.14);
   const muted = rgb(0.38, 0.43, 0.5);
 
   const rawCurrency = (opts.pricing.currency || 'Rs.').trim();
   const currency = /[^\x20-\x7E]/.test(rawCurrency) ? 'Rs.' : rawCurrency;
+  const currencyCode = mapCurrencyToIso4217(rawCurrency);
 
   const { label, unitPrice } = RECEIPT_PRESET_DETAILS(opts.preset, opts.pricing);
-  const copies = Math.max(1, Math.min(20, Math.round(opts.copies)));
+  const copies = Math.max(1, Math.min(50, Math.round(opts.copies)));
   const total = unitPrice * copies;
 
   let curY = heightPt - mmToPt(8);
 
-  const drawCentered = (text: string, size: number, f = bold, color = ink) => {
-    const tw = f.widthOfTextAtSize(text, size);
-    page.drawText(text, {
-      x: Math.max(marginX, (widthPt - tw) / 2),
-      y: curY,
-      size,
-      font: f,
-      color,
-    });
-    curY -= size + 5;
+  const drawCentered = (text: string, size: number, f = bold, color = ink, maxLines = 3) => {
+    const lines = wrapReceiptText(text, f, size, usableW, maxLines);
+    for (const line of lines) {
+      const tw = f.widthOfTextAtSize(line, size);
+      page.drawText(line, {
+        x: Math.max(marginX, (widthPt - tw) / 2),
+        y: curY,
+        size,
+        font: f,
+        color,
+      });
+      curY -= size + 5;
+    }
   };
 
   const drawRow = (left: string, right: string, size = 8.5, f = font, color = ink) => {
@@ -1682,15 +1870,8 @@ export async function generateThermalReceiptPdf(opts: {
     curY -= 10;
   };
 
-  const titleSize = widthMm === 58 ? 11 : 12.5;
-  const bodySize = widthMm === 58 ? 7.5 : 8.5;
-
-  const shopName = (opts.settings?.shopName || 'DocPrint Studio').replace(/[^\x20-\x7E]/g, '').trim() || 'DocPrint Studio';
-  const subtitle = (opts.settings?.receiptSubtitle || 'PRINT & DOCUMENT COUNTER').replace(/[^\x20-\x7E]/g, '').trim() || 'PRINT & DOCUMENT COUNTER';
-  const footer = (opts.settings?.receiptFooter || 'Customer files auto-wiped').replace(/[^\x20-\x7E]/g, '').trim() || 'Customer files auto-wiped';
-
-  drawCentered(shopName, titleSize, bold, ink);
-  drawCentered(subtitle, bodySize - 1, font, muted);
+  drawCentered(shopName, titleSize, bold, ink, 3);
+  drawCentered(subtitle, subtitleSize, font, muted, 2);
   drawRule();
 
   const now = new Date();
@@ -1722,7 +1903,7 @@ export async function generateThermalReceiptPdf(opts: {
     const qs = new URLSearchParams({
       pa: upiId,
       pn: shopName,
-      cu: 'INR',
+      cu: currencyCode,
       tn: `Job ${opts.jobId.slice(0, 8)}`,
       am: total.toFixed(2),
     });
@@ -1740,12 +1921,12 @@ export async function generateThermalReceiptPdf(opts: {
       height: qrSize,
     });
     curY -= qrSize + 6;
-    drawCentered('Scan to Pay via UPI', bodySize - 0.5, bold, ink);
-    drawCentered(upiId, Math.max(6, bodySize - 1.5), font, muted);
+    drawCentered('Scan to Pay via UPI', bodySize - 0.5, bold, ink, 1);
+    drawCentered(upiId, upiSize, font, muted, 2);
   }
 
-  drawCentered(footer, bodySize, font, muted);
-  drawCentered('Thank you for visiting!', bodySize - 0.5, font, muted);
+  drawCentered(footer, bodySize, font, muted, 3);
+  drawCentered('Thank you for visiting!', bodySize - 0.5, font, muted, 2);
 
   const bytes = await pdfDoc.save();
   return Buffer.from(bytes);

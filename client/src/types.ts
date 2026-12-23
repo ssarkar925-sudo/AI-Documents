@@ -264,3 +264,16 @@ export interface PortalExportResult {
   width: number;
   height: number;
 }
+
+export interface CustomerSession {
+  id: string;
+  label: string;
+  job: JobInfo | null;
+  ttlRemaining: number;
+  activeItemId: string | null;
+  baseMode: BaseMode;
+  preset: PresetId;
+  sheet: SheetConfig;
+  aiStatusText: string;
+  manualModeLocked: boolean;
+}

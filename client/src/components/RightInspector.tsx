@@ -343,6 +343,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 </div>
                 <input
                   type="range"
+                  aria-label="Collage gap millimeters"
                   min={0}
                   max={8}
                   step={0.5}
@@ -404,7 +405,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
               type="checkbox"
               checked={Boolean(recipe.aadhaarCutoutOnly)}
               onChange={(e) => onToggleAadhaarCutout(e.target.checked)}
-              className="rounded border-[#93C5FD] text-[#18181B] focus:ring-[#18181B]"
+              className="rounded border-[#A7F3D0] text-[#18181B] focus:ring-[#18181B]"
             />
           </label>
         )}
@@ -440,6 +441,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 </div>
                 <input
                   type="range"
+                  aria-label={label}
                   min={min}
                   max={max}
                   step={1}
@@ -641,7 +643,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
               </button>
             )}
           </div>
-          <div className="grid grid-cols-4 gap-1 bg-[#FAF9F6] p-0.5 rounded-md border border-[#E5E1D8]">
+          <div className="grid grid-cols-2 gap-1 bg-[#FAF9F6] p-0.5 rounded-md border border-[#E5E1D8]">
             {(
               [
                 { id: 'auto', label: 'Auto' },
@@ -677,6 +679,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
               Paper Size
             </label>
             <select
+              aria-label="Paper Size"
               value={sheet.paper}
               onChange={(e) => onUpdateSheet({ paper: e.target.value as PaperSize })}
               className="w-full rounded-md border border-[#E5E1D8] bg-[#FAF9F6] px-2 py-1.5 text-xs font-semibold text-[#18181B] focus:outline-none focus:border-[#18181B]"
@@ -693,6 +696,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
               Copies (N-up)
             </label>
             <select
+              aria-label="Copies N-up"
               value={sheet.copies}
               onChange={(e) =>
                 onUpdateSheet({ copies: Number(e.target.value) as SheetConfig['copies'] })
@@ -716,6 +720,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
             </div>
             <input
               type="range"
+              aria-label="Margin in millimeters"
               min={0}
               max={15}
               step={1}
@@ -732,6 +737,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
             </div>
             <input
               type="range"
+              aria-label="Bleed in millimeters"
               min={0}
               max={3}
               step={0.5}

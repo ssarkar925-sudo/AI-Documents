@@ -2,6 +2,10 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import sharp from 'sharp';
 import { calculateEffectiveDpi, PROXY_MAX_DIMENSION } from './jobManager.js';
+
+// Serverless OOM protection: disable libvips op cache and cap per-op threads.
+sharp.cache(false);
+sharp.concurrency(1);
 import {
   HttpError,
   type CropRect,
@@ -183,6 +187,19 @@ interface ExternalAiAnalysisResult {
   notes: string[];
 }
 
+function sanitizeLogMessage(err: unknown): string {
+  const raw =
+    err instanceof Error
+      ? err.name === 'AbortError'
+        ? 'timeout'
+        : err.message
+      : String(err);
+  return raw
+    .replace(/([?&]key=)[^&\s]+/gi, '$1[REDACTED]')
+    .replace(/(Bearer\s+)[A-Za-z0-9._-]+/gi, '$1[REDACTED]')
+    .slice(0, 120);
+}
+
 export function validateNormalizedQuad(
   quad: unknown,
 ): [NormalizedPoint, NormalizedPoint, NormalizedPoint, NormalizedPoint] | undefined {
@@ -195,9 +212,11 @@ export function validateNormalizedQuad(
     return undefined;
   }
 
-  // Gemini frequently returns [0..1000] scale even when [0..1] is requested
-  const usesThousandScale = rawPts.some((p) => p.x > 1.5 || p.y > 1.5);
-  if (usesThousandScale && rawPts.some((p) => p.x > 1000.5 || p.y > 1000.5)) {
+  // Gemini frequently returns [0..1000] scale even when [0..1] is requested.
+  // Require max coord > 2 so a single hallucinated coord like 1.6 is clamped instead of /1000.
+  const maxCoord = Math.max(...rawPts.map((p) => Math.max(p.x, p.y)));
+  const usesThousandScale = maxCoord > 2;
+  if (usesThousandScale && maxCoord > 1000.5) {
     return undefined;
   }
   const scale = usesThousandScale ? 1000 : 1;
@@ -219,9 +238,11 @@ export function validateNormalizedRect(rect: unknown): CropRect | undefined {
     return undefined;
   }
 
-  const usesThousandScale = x > 1.5 || y > 1.5 || w > 1.5 || h > 1.5;
+  // Require max coord > 2 so a single coord slightly > 1 (e.g. 1.6) is clamped instead of /1000.
+  const maxCoord = Math.max(x, y, w, h);
+  const usesThousandScale = maxCoord > 2;
   if (usesThousandScale) {
-    if (x > 1000.5 || y > 1000.5 || w > 1000.5 || h > 1000.5) return undefined;
+    if (maxCoord > 1000.5) return undefined;
     x /= 1000;
     y /= 1000;
     w /= 1000;
@@ -247,7 +268,8 @@ function parseVisionJsonText(
       .replace(/^```(?:json)?\s*/i, '')
       .replace(/\s*```$/i, '')
       .trim();
-    const parsed = JSON.parse(cleaned) as {
+    let jsonText = cleaned;
+    let parsed: {
       quad?: unknown;
       crop?: unknown;
       faceBox?: unknown;
@@ -256,6 +278,21 @@ function parseVisionJsonText(
       rotate90?: unknown;
       notes?: unknown;
     };
+    try {
+      parsed = JSON.parse(jsonText);
+    } catch {
+      const start = cleaned.indexOf('{');
+      const end = cleaned.lastIndexOf('}');
+      if (start === -1 || end <= start) {
+        return null;
+      }
+      jsonText = cleaned.slice(start, end + 1);
+      parsed = JSON.parse(jsonText);
+    }
+    if (!parsed || typeof parsed !== 'object') {
+      return null;
+    }
+
     const validQuad = validateNormalizedQuad(parsed.quad);
     const validCrop = validateNormalizedRect(parsed.crop);
     const validFaceBox = validateNormalizedRect(parsed.faceBox);
@@ -279,6 +316,12 @@ function parseVisionJsonText(
     ) {
       rotate90 = parsed.rotate90;
     }
+
+    // Require at least one actionable field so empty/invalid responses continue the fallback chain
+    if (!validQuad && !validCrop && !validFaceBox && !detectedType && rotate90 === undefined) {
+      return null;
+    }
+
     const notes =
       Array.isArray(parsed.notes) && parsed.notes.length > 0
         ? parsed.notes.filter((n): n is string => typeof n === 'string' && n.trim().length > 0)
@@ -308,7 +351,7 @@ async function callOpenAiCompatibleVision(params: {
   timeoutMs?: number;
 }): Promise<ExternalAiAnalysisResult | null> {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), params.timeoutMs ?? 2500);
+  const timeout = setTimeout(() => controller.abort(), params.timeoutMs ?? 4500);
   try {
     const res = await fetch(params.endpoint, {
       method: 'POST',
@@ -318,6 +361,7 @@ async function callOpenAiCompatibleVision(params: {
       },
       body: JSON.stringify({
         model: params.model,
+        response_format: { type: 'json_object' },
         messages: [
           {
             role: 'user',
@@ -335,7 +379,10 @@ async function callOpenAiCompatibleVision(params: {
       }),
       signal: controller.signal,
     });
-    if (!res.ok) return null;
+    if (!res.ok) {
+      console.warn(`[vision] ${params.provider} failed: HTTP ${res.status}`);
+      return null;
+    }
 
     const data = (await res.json()) as {
       choices?: Array<{ message?: { content?: string } }>;
@@ -344,7 +391,8 @@ async function callOpenAiCompatibleVision(params: {
     if (!text) return null;
 
     return parseVisionJsonText(text, params.provider, `${params.provider} analysis applied`);
-  } catch {
+  } catch (err) {
+    console.warn(`[vision] ${params.provider} error: ${sanitizeLogMessage(err)}`);
     return null;
   } finally {
     clearTimeout(timeout);
@@ -386,9 +434,9 @@ async function tryExternalCloudAiAnalysis(
   const customEndpoint = process.env.CLOUD_AI_ENDPOINT?.trim();
   if (customEndpoint) {
     const rem = remainingMs();
-    if (rem <= 150) return null;
+    if (rem < 1800) return null;
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), Math.min(2000, rem));
+    const timeout = setTimeout(() => controller.abort(), Math.min(4800, rem));
     try {
       const res = await fetch(customEndpoint, {
         method: 'POST',
@@ -408,8 +456,9 @@ async function tryExternalCloudAiAnalysis(
           notes,
         };
       }
-    } catch {
-      // Fall through cleanly
+      console.warn(`[vision] cloud-ai-endpoint failed: HTTP ${res.status}`);
+    } catch (err) {
+      console.warn(`[vision] cloud-ai-endpoint error: ${sanitizeLogMessage(err)}`);
     } finally {
       clearTimeout(timeout);
     }
@@ -418,13 +467,14 @@ async function tryExternalCloudAiAnalysis(
   const geminiKey = process.env.GEMINI_API_KEY?.trim();
   if (geminiKey) {
     const rem = remainingMs();
-    if (rem <= 150) return null;
+    if (rem < 1800) return null;
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), Math.min(9000, rem));
+    const timeout = setTimeout(() => controller.abort(), Math.min(4800, rem));
+    const geminiModel = process.env.GEMINI_VISION_MODEL?.trim() || 'gemini-3.5-flash-lite';
     try {
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${encodeURIComponent(
-        geminiKey,
-      )}`;
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+        geminiModel,
+      )}:generateContent?key=${encodeURIComponent(geminiKey)}`;
       const res = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -454,9 +504,11 @@ async function tryExternalCloudAiAnalysis(
           );
           if (parsed) return parsed;
         }
+      } else {
+        console.warn(`[vision] gemini-vision failed: HTTP ${res.status}`);
       }
-    } catch {
-      // Fall through cleanly
+    } catch (err) {
+      console.warn(`[vision] gemini-vision error: ${sanitizeLogMessage(err)}`);
     } finally {
       clearTimeout(timeout);
     }
@@ -472,32 +524,34 @@ async function tryExternalCloudAiAnalysis(
       provider: 'openai-vision',
       apiKey: process.env.OPENAI_API_KEY?.trim(),
       endpoint: 'https://api.openai.com/v1/chat/completions',
-      model: 'gpt-4o-mini',
+      model: process.env.OPENAI_VISION_MODEL?.trim() || 'gpt-4o-mini',
     },
     {
       provider: 'openrouter-vision',
       apiKey: process.env.OPENROUTER_API_KEY?.trim(),
       endpoint: 'https://openrouter.ai/api/v1/chat/completions',
-      model: 'openai/gpt-4o-mini',
+      model: process.env.OPENROUTER_VISION_MODEL?.trim() || 'openai/gpt-4o-mini',
     },
     {
       provider: 'nvidia-nim-vision',
       apiKey: process.env.NVIDIA_API_KEY?.trim(),
       endpoint: 'https://integrate.api.nvidia.com/v1/chat/completions',
-      model: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
+      model:
+        process.env.NVIDIA_VISION_MODEL?.trim() || 'nvidia/nemotron-3.5-super-vl-120b-a12b',
     },
     {
       provider: 'groq-vision',
       apiKey: process.env.GROQ_API_KEY?.trim(),
       endpoint: 'https://api.groq.com/openai/v1/chat/completions',
-      model: 'meta-llama/llama-4-scout-17b-16e-instruct',
+      model:
+        process.env.GROQ_VISION_MODEL?.trim() || 'meta-llama/llama-4-scout-17b-16e-instruct',
     },
   ];
 
   for (const candidate of openAiCompatibleChain) {
     if (!candidate.apiKey) continue;
     const rem = remainingMs();
-    if (rem <= 150) break;
+    if (rem < 1800) break;
     const result = await callOpenAiCompatibleVision({
       provider: candidate.provider,
       endpoint: candidate.endpoint,
@@ -505,7 +559,7 @@ async function tryExternalCloudAiAnalysis(
       model: candidate.model,
       base64,
       prompt,
-      timeoutMs: Math.min(2200, rem),
+      timeoutMs: Math.min(4600, rem),
     });
     if (result) return result;
   }
@@ -834,8 +888,8 @@ export async function warpPerspectiveQuad(
   const leftH = Math.hypot(srcPts[3].x - srcPts[0].x, srcPts[3].y - srcPts[0].y);
   const rightH = Math.hypot(srcPts[2].x - srcPts[1].x, srcPts[2].y - srcPts[1].y);
 
-  const outW = Math.max(32, Math.min(srcW * 2, Math.round((topW + botW) / 2)));
-  const outH = Math.max(32, Math.min(srcH * 2, Math.round((leftH + rightH) / 2)));
+  const outW = Math.max(32, Math.min(3600, srcW * 2, Math.round((topW + botW) / 2)));
+  const outH = Math.max(32, Math.min(3600, srcH * 2, Math.round((leftH + rightH) / 2)));
 
   const dstPts = [
     { x: 0, y: 0 },
@@ -1077,17 +1131,33 @@ async function applyDocumentEnhancement(
     let b = data[idx + 2];
 
     if (strength > 0) {
-      const br = Math.max(24, bgSurface[idx]);
-      const bg = Math.max(24, bgSurface[idx + 1]);
-      const bb = Math.max(24, bgSurface[idx + 2]);
+      if (docMode === 'color-preserve' && disableWhiteSnap) {
+        // Luminance-only background division for IDs preserves pastel security hues/patterns
+        const bLum = Math.max(
+          24,
+          0.299 * bgSurface[idx] + 0.587 * bgSurface[idx + 1] + 0.114 * bgSurface[idx + 2],
+        );
+        const lumGain = Math.min(3.0, 255 / bLum);
+        const divR = Math.min(255, r * lumGain);
+        const divG = Math.min(255, g * lumGain);
+        const divB = Math.min(255, b * lumGain);
 
-      const divR = Math.min(255, (r / br) * 255);
-      const divG = Math.min(255, (g / bg) * 255);
-      const divB = Math.min(255, (b / bb) * 255);
+        r = Math.round(r * (1 - strength) + divR * strength);
+        g = Math.round(g * (1 - strength) + divG * strength);
+        b = Math.round(b * (1 - strength) + divB * strength);
+      } else {
+        const br = Math.max(24, bgSurface[idx]);
+        const bg = Math.max(24, bgSurface[idx + 1]);
+        const bb = Math.max(24, bgSurface[idx + 2]);
 
-      r = Math.round(r * (1 - strength) + divR * strength);
-      g = Math.round(g * (1 - strength) + divG * strength);
-      b = Math.round(b * (1 - strength) + divB * strength);
+        const divR = Math.min(255, (r / br) * 255);
+        const divG = Math.min(255, (g / bg) * 255);
+        const divB = Math.min(255, (b / bb) * 255);
+
+        r = Math.round(r * (1 - strength) + divR * strength);
+        g = Math.round(g * (1 - strength) + divG * strength);
+        b = Math.round(b * (1 - strength) + divB * strength);
+      }
     }
 
     if (docMode === 'color-preserve') {
@@ -1101,9 +1171,11 @@ async function applyDocumentEnhancement(
         r = Math.round(r + (255 - r) * snap);
         g = Math.round(g + (255 - g) * snap);
         b = Math.round(b + (255 - b) * snap);
-      } else if (!disableWhiteSnap && lum < 135 && chroma < 32 && strength > 0.3) {
-        // Gently deepen neutral dark ink for print-ready contrast
-        const inkFactor = 0.88;
+      } else if (!disableWhiteSnap && lum < 160 && chroma < 36 && strength > 0.2) {
+        // Smoothly deepen neutral dark ink for print-ready contrast without a sharp posterization step
+        const t = clamp((160 - lum) / 80, 0, 1);
+        const chromaFade = clamp((36 - chroma) / 16, 0, 1);
+        const inkFactor = 1 - 0.12 * t * chromaFade;
         r = Math.round(r * inkFactor);
         g = Math.round(g * inkFactor);
         b = Math.round(b * inkFactor);
@@ -1518,6 +1590,19 @@ async function applyToneAndColor(
     const warmShift = (recipe.warmth / 100) * 28;
     const stretchScale = highCut > lowCut ? 255 / (highCut - lowCut) : 1;
 
+    // Precompute 256-entry LUT for AI photo shadow-lift & highlight-protecting S-curve
+    let photoToneLut: Float32Array | null = null;
+    if (recipe.aiEnhance && recipe.mode === 'photo') {
+      photoToneLut = new Float32Array(256);
+      for (let v = 0; v < 256; v++) {
+        const nv = v / 255;
+        const lifted = Math.pow(nv, 0.9);
+        const sCurve = lifted * lifted * (3 - 2 * lifted);
+        const blended = lifted * 0.72 + sCurve * 0.28;
+        photoToneLut[v] = (nv * 0.35 + blended * 0.65) * 255;
+      }
+    }
+
     const out = Buffer.allocUnsafe(total * 3);
     for (let i = 0; i < total; i++) {
       const idx = i * 3;
@@ -1537,19 +1622,11 @@ async function applyToneAndColor(
         b *= wbB;
       }
 
-      // Studio fill-light shadow lift + soft highlight-protecting S-curve for AI photos
-      if (recipe.aiEnhance && recipe.mode === 'photo') {
-        const shapeTone = (v: number) => {
-          const nv = clamp(v / 255, 0, 1);
-          const lifted = Math.pow(nv, 0.9);
-          // Smooth S-curve: lifted shadows, crisp midtones, shouldered highlights (no forehead blow-out)
-          const sCurve = lifted * lifted * (3 - 2 * lifted);
-          const blended = lifted * 0.72 + sCurve * 0.28;
-          return (nv * 0.35 + blended * 0.65) * 255;
-        };
-        r = shapeTone(r);
-        g = shapeTone(g);
-        b = shapeTone(b);
+      // Studio fill-light shadow lift + soft highlight-protecting S-curve for AI photos (via LUT)
+      if (photoToneLut) {
+        r = photoToneLut[clamp(Math.round(r), 0, 255)];
+        g = photoToneLut[clamp(Math.round(g), 0, 255)];
+        b = photoToneLut[clamp(Math.round(b), 0, 255)];
 
         // Gentle vibrance: boosts muted colors slightly more than already-saturated tones/skin
         const maxC = Math.max(r, g, b);
@@ -1596,14 +1673,15 @@ async function applyToneAndColor(
       .toBuffer();
   }
 
-  // Noise-safe sharpening tuned per mode (crisper on text docs, smoother on portraits)
+  // Noise-safe sharpening tuned per mode (single pipeline avoids extra PNG round-trip)
   const effectiveSharpen = recipe.aiEnhance ? Math.max(recipe.sharpen, recipe.mode === 'photo' ? 16 : 24) : recipe.sharpen;
   if (effectiveSharpen > 0) {
-    if (recipe.aiEnhance && recipe.mode === 'photo') {
-      current = await sharp(current).blur(0.35).png().toBuffer();
-    }
     const sigma = 0.5 + (effectiveSharpen / 100) * 1.25;
-    current = await sharp(current)
+    let pipeline = sharp(current);
+    if (recipe.aiEnhance && recipe.mode === 'photo') {
+      pipeline = pipeline.blur(0.35);
+    }
+    current = await pipeline
       .sharpen({ sigma, m1: recipe.mode === 'photo' ? 0.6 : 0.4, m2: recipe.mode === 'photo' ? 1.4 : 2.1 })
       .png()
       .toBuffer();
@@ -2104,6 +2182,7 @@ export async function applyFormalAttireOverlay(
 
 /**
  * Splits a 2-in-1 capture into two separate PNG buffers (`[side1, side2]`).
+ * Searches the 0.35..0.65 range across all 3 RGB channels for the lowest-energy whitespace seam.
  */
 export async function splitImageBuffer(
   imageBuffer: Buffer,
@@ -2123,80 +2202,116 @@ export async function splitImageBuffer(
     return [baseline, baseline];
   }
 
+  // Analyze seam energy across all 3 RGB channels on a compact grid
+  const { data, info } = await sharp(baseline)
+    .resize({ width: 160, height: 160, fit: 'inside', withoutEnlargement: true })
+    .removeAlpha()
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+
+  const sw = info.width;
+  const sh = info.height;
+
+  const findBestSeam = (isHorizontalSplit: boolean): { normPos: number; minScore: number } => {
+    const dim = isHorizontalSplit ? sh : sw;
+    const cross = isHorizontalSplit ? sw : sh;
+    const start = Math.max(1, Math.floor(dim * 0.35));
+    const end = Math.min(dim - 2, Math.ceil(dim * 0.65));
+    const scores: Array<{ pos: number; score: number }> = [];
+    let minScore = Infinity;
+
+    for (let pos = start; pos <= end; pos++) {
+      let gradSum = 0;
+      let inkSum = 0;
+      for (let c = 1; c < cross; c++) {
+        const i1 = isHorizontalSplit ? (pos * sw + c) * 3 : (c * sw + pos) * 3;
+        const i0 = isHorizontalSplit ? (pos * sw + c - 1) * 3 : ((c - 1) * sw + pos) * 3;
+        const dr = Math.abs(data[i1] - data[i0]);
+        const dg = Math.abs(data[i1 + 1] - data[i0 + 1]);
+        const db = Math.abs(data[i1 + 2] - data[i0 + 2]);
+        gradSum += dr + dg + db;
+        const lum = 0.299 * data[i1] + 0.587 * data[i1 + 1] + 0.114 * data[i1 + 2];
+        inkSum += 255 - lum;
+      }
+      const norm = Math.max(1, cross - 1);
+      // Combine RGB gradient energy with darkness penalty so white gaps win over solid dark bands
+      const score = gradSum / norm + (inkSum / norm) * 0.65;
+      scores.push({ pos, score });
+      if (score < minScore) {
+        minScore = score;
+      }
+    }
+
+    // Group near-minimum tied positions into contiguous plateaus and pick the best plateau's midpoint
+    const tieEps = 0.5;
+    const midDim = dim * 0.5;
+    let bestMid = midDim;
+    let bestDist = Infinity;
+    let runStart = -1;
+    let runEnd = -1;
+
+    const flushRun = () => {
+      if (runStart === -1) return;
+      // If the minimum-energy plateau spans the exact center, snap to center for crisp 50/50 splits
+      const mid =
+        runStart <= midDim && runEnd >= midDim ? midDim : (runStart + runEnd) / 2;
+      const dist = Math.abs(mid - midDim);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestMid = mid;
+      }
+      runStart = -1;
+      runEnd = -1;
+    };
+
+    for (const s of scores) {
+      if (s.score <= minScore + tieEps) {
+        if (runStart === -1) runStart = s.pos;
+        runEnd = s.pos;
+      } else {
+        flushRun();
+      }
+    }
+    flushRun();
+
+    return {
+      normPos: clamp(bestMid / dim, 0.35, 0.65),
+      minScore,
+    };
+  };
+
+  const horizSeam = findBestSeam(true);
+  const vertSeam = findBestSeam(false);
+
   let chosen: 'horizontal' | 'vertical';
   if (direction === 'horizontal' || direction === 'vertical') {
     chosen = direction;
+  } else if (Math.abs(horizSeam.minScore - vertSeam.minScore) > 4) {
+    chosen = horizSeam.minScore <= vertSeam.minScore ? 'horizontal' : 'vertical';
   } else {
-    // Analyze central horizontal vs vertical band uniformity on a compact grid
-    const { data, info } = await sharp(baseline)
-      .resize({ width: 160, height: 160, fit: 'inside', withoutEnlargement: true })
-      .removeAlpha()
-      .raw()
-      .toBuffer({ resolveWithObject: true });
-
-    const sw = info.width;
-    const sh = info.height;
-
-    const bandEdgeEnergy = (isHorizontalSplit: boolean) => {
-      let sum = 0;
-      let count = 0;
-      if (isHorizontalSplit) {
-        const y0 = Math.floor(sh * 0.44);
-        const y1 = Math.ceil(sh * 0.56);
-        for (let y = y0; y < y1; y++) {
-          for (let x = 1; x < sw; x++) {
-            const i1 = (y * sw + x) * 3;
-            const i0 = (y * sw + x - 1) * 3;
-            sum += Math.abs(data[i1] - data[i0]) + Math.abs(data[i1 + 1] - data[i0 + 1]);
-            count++;
-          }
-        }
-      } else {
-        const x0 = Math.floor(sw * 0.44);
-        const x1 = Math.ceil(sw * 0.56);
-        for (let y = 1; y < sh; y++) {
-          for (let x = x0; x < x1; x++) {
-            const i1 = (y * sw + x) * 3;
-            const i0 = ((y - 1) * sw + x) * 3;
-            sum += Math.abs(data[i1] - data[i0]) + Math.abs(data[i1 + 1] - data[i0 + 1]);
-            count++;
-          }
-        }
-      }
-      return sum / Math.max(1, count);
-    };
-
-    const horizEnergy = bandEdgeEnergy(true);
-    const vertEnergy = bandEdgeEnergy(false);
-    if (Math.abs(horizEnergy - vertEnergy) > 3) {
-      chosen = horizEnergy <= vertEnergy ? 'horizontal' : 'vertical';
-    } else {
-      chosen = w > h ? 'vertical' : 'horizontal';
-    }
+    chosen = w > h ? 'vertical' : 'horizontal';
   }
 
   if (chosen === 'horizontal') {
-    const topH = Math.max(1, Math.floor(h / 2));
-    const botH = Math.max(1, h - topH);
+    const splitY = clamp(Math.round(horizSeam.normPos * h), 1, h - 1);
     const side1 = await sharp(baseline)
-      .extract({ left: 0, top: 0, width: w, height: topH })
+      .extract({ left: 0, top: 0, width: w, height: splitY })
       .png()
       .toBuffer();
     const side2 = await sharp(baseline)
-      .extract({ left: 0, top: topH, width: w, height: botH })
+      .extract({ left: 0, top: splitY, width: w, height: h - splitY })
       .png()
       .toBuffer();
     return [side1, side2];
   }
 
-  const leftW = Math.max(1, Math.floor(w / 2));
-  const rightW = Math.max(1, w - leftW);
+  const splitX = clamp(Math.round(vertSeam.normPos * w), 1, w - 1);
   const side1 = await sharp(baseline)
-    .extract({ left: 0, top: 0, width: leftW, height: h })
+    .extract({ left: 0, top: 0, width: splitX, height: h })
     .png()
     .toBuffer();
   const side2 = await sharp(baseline)
-    .extract({ left: leftW, top: 0, width: rightW, height: h })
+    .extract({ left: splitX, top: 0, width: w - splitX, height: h })
     .png()
     .toBuffer();
   return [side1, side2];
@@ -2276,8 +2391,20 @@ export async function processJobItem(
   let provider: AiProviderName = 'cloud-cv-worker';
 
   let buffer: Buffer = await fs.readFile(item.originalPath);
-  // Ensure clean sRGB PNG baseline
-  buffer = await sharp(buffer).rotate().toColorspace('srgb').flatten({ background: '#ffffff' }).png().toBuffer();
+  // Ensure clean sRGB PNG baseline & clamp overly huge working inputs to prevent serverless OOM
+  const maxWorkingEdge = recipe.mode === 'doc' ? 3600 : 2200;
+  const origMeta = await sharp(buffer).rotate().metadata();
+  let baselinePipe = sharp(buffer).rotate().toColorspace('srgb').flatten({ background: '#ffffff' });
+  if (Math.max(origMeta.width ?? 0, origMeta.height ?? 0) > maxWorkingEdge) {
+    baselinePipe = baselinePipe.resize({
+      width: maxWorkingEdge,
+      height: maxWorkingEdge,
+      fit: 'inside',
+      withoutEnlargement: true,
+    });
+    notes.push(`Clamped working input to ${maxWorkingEdge}px long edge`);
+  }
+  buffer = await baselinePipe.png().toBuffer();
 
   // Fast CV classification & orientation check
   const cvOrient = await detectAutoOrientationAndType(buffer);
@@ -2375,7 +2502,7 @@ export async function processJobItem(
         quadArea(detectedQuad) > quadArea(fgCardQuad) * 1.35
       ) {
         detectedQuad = fgCardQuad;
-        detectedRotate90 = 0;
+        // Preserve Vision's detectedRotate90 unless post-warp orientation explicitly overrides it
         notes.push('Detected foreground laminated ID card on background sheet');
       }
     }
@@ -2399,16 +2526,11 @@ export async function processJobItem(
     })) as [NormalizedPoint, NormalizedPoint, NormalizedPoint, NormalizedPoint];
   }
 
-  // Clamp photo autoCrop to exclude bottom-right camera timestamps when crop extends to very bottom
-  if (recipe.mode === 'photo' && autoCrop && autoCrop.y === 0 && autoCrop.h > 0.93) {
-    autoCrop = { ...autoCrop, h: 0.92 };
-  }
-
   // 1. Perspective warp if quad is non-rectangular / cropped
   if (detectedQuad && !isFullFrameQuad(detectedQuad)) {
     buffer = await warpPerspectiveQuad(buffer, detectedQuad);
     // Re-check text orientation on the isolated warped ID card (unpolluted by underlying paper text)
-    if (recipe.mode === 'id' && recipe.rotate90 === 0 && detectedRotate90 === 0) {
+    if (recipe.mode === 'id' && recipe.rotate90 === 0) {
       const postWarpOrient = await detectAutoOrientationAndType(buffer, fgCardDetected);
       if (postWarpOrient.detectedRotate90 !== 0) {
         detectedRotate90 = postWarpOrient.detectedRotate90;
@@ -2464,27 +2586,62 @@ export async function processJobItem(
     const postRotMeta = await sharp(buffer).metadata();
     const rw = postRotMeta.width ?? item.width;
     const rh = postRotMeta.height ?? item.height;
-    if (rh > rw * 1.42) {
-      // Distinguish vertical e-Aadhaar letter (light upper paper) vs upright colored card
-      const upperBandH = Math.max(12, Math.floor(rh * 0.55));
-      const { data: upperData, info: upperInfo } = await sharp(buffer)
-        .extract({ left: 0, top: 0, width: rw, height: upperBandH })
-        .resize({ width: 120, height: 120, fit: 'inside', withoutEnlargement: true })
+    if (rh > rw * 1.48) {
+      // Distinguish vertical e-Aadhaar letter (upper paper+content + horizontal separator gap + lower cutout)
+      // from a single light upright ID card.
+      const { data: scanData, info: scanInfo } = await sharp(buffer)
+        .resize({ width: 120, height: 220, fit: 'inside', withoutEnlargement: true })
         .removeAlpha()
         .raw()
         .toBuffer({ resolveWithObject: true });
-      let paperPixels = 0;
-      const totalUpper = Math.max(1, upperInfo.width * upperInfo.height);
-      for (let i = 0; i < totalUpper; i++) {
-        const idx = i * 3;
-        const r = upperData[idx];
-        const g = upperData[idx + 1];
-        const b = upperData[idx + 2];
-        if ((r + g + b) / 3 > 155 && Math.max(r, g, b) - Math.min(r, g, b) < 50) {
-          paperPixels++;
+      const sw = scanInfo.width;
+      const sh = scanInfo.height;
+      const upperEndY = Math.max(4, Math.floor(sh * 0.55));
+      let upperPaper = 0;
+      let upperContent = 0;
+      const upperTotal = Math.max(1, sw * upperEndY);
+      const isPaperPixel = (idx: number) => {
+        const r = scanData[idx];
+        const g = scanData[idx + 1];
+        const b = scanData[idx + 2];
+        return (r + g + b) / 3 > 165 && Math.max(r, g, b) - Math.min(r, g, b) < 42;
+      };
+      for (let y = 0; y < upperEndY; y++) {
+        for (let x = 0; x < sw; x++) {
+          if (isPaperPixel((y * sw + x) * 3)) upperPaper++;
+          else upperContent++;
         }
       }
-      if (paperPixels / totalUpper >= 0.18) {
+      // Check for a clear horizontal separation band between upper letter and lower card cutout
+      const sepStartY = Math.floor(sh * 0.42);
+      const sepEndY = Math.ceil(sh * 0.72);
+      let hasHorizontalGap = false;
+      for (let y = sepStartY; y < sepEndY; y++) {
+        let rowPaper = 0;
+        for (let x = 0; x < sw; x++) {
+          if (isPaperPixel((y * sw + x) * 3)) rowPaper++;
+        }
+        if (rowPaper / Math.max(1, sw) >= 0.82) {
+          hasHorizontalGap = true;
+          break;
+        }
+      }
+      // Also confirm lower cutout band contains substantive card content
+      const lowerStartY = Math.floor(sh * 0.62);
+      let lowerContent = 0;
+      const lowerTotal = Math.max(1, (sh - lowerStartY) * sw);
+      for (let y = lowerStartY; y < sh; y++) {
+        for (let x = 0; x < sw; x++) {
+          if (!isPaperPixel((y * sw + x) * 3)) lowerContent++;
+        }
+      }
+
+      if (
+        upperPaper / upperTotal >= 0.18 &&
+        upperContent / upperTotal >= 0.12 &&
+        hasHorizontalGap &&
+        lowerContent / lowerTotal >= 0.2
+      ) {
         const left = clamp(Math.round(0.03 * rw), 0, rw - 1);
         const top = clamp(Math.round(0.62 * rh), 0, rh - 1);
         const cw = clamp(Math.round(0.94 * rw), 1, rw - left);
@@ -2539,7 +2696,14 @@ export async function processJobItem(
     }
   }
 
-  // 5b. Estimate CV skin-tone faceBox if missing for portrait bg replacement or formal attire
+  // 6. Tone, exposure, warmth, saturation, AI enhance & sharpen BEFORE BG replacement
+  // so gray-world WB never samples synthetic studio BG colors (e.g. passport-blue) as a color cast.
+  buffer = await applyToneAndColor(buffer, recipe);
+  if (recipe.aiEnhance) {
+    notes.push('Cloud AI tone & clarity enhance');
+  }
+
+  // 6b. Estimate CV skin-tone faceBox if missing for portrait bg replacement or formal attire
   if (
     recipe.mode === 'photo' &&
     !faceBox &&
@@ -2549,32 +2713,27 @@ export async function processJobItem(
     faceBox = await estimateCvFaceBox(buffer);
   }
 
-  // 6. Portrait background replacement (if requested)
+  // 7. Portrait background replacement (keeps studio BG hex exact!)
   if (recipe.aiBgReplace && recipe.aiBgReplace !== 'none') {
     buffer = await applyPortraitBgReplacement(buffer, recipe.aiBgReplace, faceBox);
     notes.push(`AI background replaced (${recipe.aiBgReplace})`);
   }
 
-  // 7. Tone, exposure, warmth, saturation, AI enhance & sharpen
-  buffer = await applyToneAndColor(buffer, recipe);
-  if (recipe.aiEnhance) {
-    notes.push('Cloud AI tone & clarity enhance');
-  }
-
-  // 8. Optional 2x Lanczos/sharpened upscale
+  // 8. Optional uniform 2x Lanczos/sharpened upscale (never center-crops non-square images)
   if (recipe.aiUpscale) {
     const meta = await sharp(buffer).metadata();
     const curW = meta.width ?? 1;
     const curH = meta.height ?? 1;
-    const targetW = Math.min(6000, curW * 2);
-    const targetH = Math.min(6000, curH * 2);
-    if (targetW > curW && targetH > curH) {
+    const scale = Math.min(2, 6000 / Math.max(curW, curH));
+    if (scale > 1.001) {
+      const targetW = Math.round(curW * scale);
+      const targetH = Math.round(curH * scale);
       buffer = await sharp(buffer)
-        .resize(targetW, targetH, { kernel: 'lanczos3' })
+        .resize(targetW, targetH, { fit: 'inside', kernel: 'lanczos3' })
         .sharpen({ sigma: 0.8, m1: 0.4, m2: 1.5 })
         .png()
         .toBuffer();
-      notes.push(`Cloud AI 2x upscale (${targetW}x${targetH}px)`);
+      notes.push(`High-res Lanczos 2× upscale & sharpen (${targetW}x${targetH}px)`);
     }
   }
 
@@ -2680,6 +2839,7 @@ export async function processJobItems(
   preset: PresetId,
   recipeInput?: Partial<PipelineRecipe>,
   passportSize: '35x45mm' | '2x2in' = '35x45mm',
+  options?: { concurrency?: number; deadlineMs?: number },
 ): Promise<{
   jobId: string;
   processed: ProcessedItemResult[];
@@ -2696,25 +2856,48 @@ export async function processJobItems(
     throw new HttpError(400, 'No matching items in job to process');
   }
 
+  const concurrency = Math.max(1, Math.min(4, options?.concurrency ?? 2));
+  const deadline = start + Math.max(1000, options?.deadlineMs ?? 48000);
   let overallProvider: AiProviderName = 'cloud-cv-worker';
-  const processed: ProcessedItemResult[] = [];
+  const orderedResults: Array<ProcessedItemResult | undefined> = new Array(targets.length);
+  let nextIndex = 0;
 
-  for (const item of targets) {
-    if (job.wiped) {
-      throw new HttpError(404, 'Job was wiped');
+  const runWorker = async () => {
+    while (true) {
+      const idx = nextIndex++;
+      if (idx >= targets.length) break;
+      if (job.wiped) {
+        throw new HttpError(404, 'Job was wiped');
+      }
+      if (Date.now() >= deadline) {
+        console.warn(
+          `[process] deadline reached before item ${idx + 1}/${targets.length}; stopping batch`,
+        );
+        break;
+      }
+      const item = targets[idx];
+      item.status = 'processing';
+      const { result, provider } = await processJobItem(
+        job,
+        item,
+        preset,
+        recipeInput,
+        passportSize,
+      );
+      if (provider !== 'cloud-cv-worker') {
+        overallProvider = provider;
+      }
+      orderedResults[idx] = result;
     }
-    item.status = 'processing';
-    const { result, provider } = await processJobItem(
-      job,
-      item,
-      preset,
-      recipeInput,
-      passportSize,
-    );
-    if (provider !== 'cloud-cv-worker') {
-      overallProvider = provider;
-    }
-    processed.push(result);
+  };
+
+  await Promise.all(
+    Array.from({ length: Math.min(concurrency, targets.length) }, () => runWorker()),
+  );
+
+  const processed = orderedResults.filter((r): r is ProcessedItemResult => r !== undefined);
+  if (processed.length === 0) {
+    throw new HttpError(504, 'Processing deadline exceeded');
   }
 
   return {
@@ -2738,6 +2921,7 @@ export async function exportPortalOptimizedJpeg(
   quality: number;
   width: number;
   height: number;
+  dimsReduced?: boolean;
 }> {
   const targetMaxBytes = Math.max(5, opts.targetMaxKb ?? 50) * 1024;
   const srcPath = item.processedPath ?? item.originalPath;
@@ -2758,16 +2942,31 @@ export async function exportPortalOptimizedJpeg(
     for (let i = 0; i < info.width * info.height; i++) {
       const idx = i * 3;
       const lum = data[idx];
-      const outVal = lum > 188 ? 255 : clamp(Math.round((lum - 35) * 0.78), 0, 210);
+      const outVal = lum > 202 ? 255 : clamp(Math.round((lum - 35) * 0.92), 0, 255);
       data[idx] = outVal;
       data[idx + 1] = outVal;
       data[idx + 2] = outVal;
     }
-    working = await sharp(data, {
+    const cleaned = await sharp(data, {
       raw: { width: info.width, height: info.height, channels: 3 },
     })
       .png()
       .toBuffer();
+    // Auto-trim blank white borders around signature safely (falls back if image is completely blank)
+    try {
+      const trimmed = await sharp(cleaned)
+        .trim({ background: '#ffffff', threshold: 18 })
+        .png()
+        .toBuffer();
+      const tMeta = await sharp(trimmed).metadata();
+      if ((tMeta.width ?? 0) >= 8 && (tMeta.height ?? 0) >= 8) {
+        working = trimmed;
+      } else {
+        working = cleaned;
+      }
+    } catch {
+      working = cleaned;
+    }
   }
 
   if (opts.targetWidthPx || opts.targetHeightPx) {
@@ -2787,32 +2986,56 @@ export async function exportPortalOptimizedJpeg(
   let curW = baseMeta.width ?? item.width;
   let curH = baseMeta.height ?? item.height;
 
-  const qualitySteps = [92, 82, 72, 62, 52, 42, 34, 25, 18, 12];
-  let bestBuf: Buffer | null = null;
-  let bestQuality = 92;
+  const binarySearchJpeg = async (
+    inputBuf: Buffer,
+    minQ: number,
+    maxQ: number,
+  ): Promise<{
+    fit: { buffer: Buffer; quality: number } | null;
+    smallest: { buffer: Buffer; quality: number };
+  }> => {
+    let lo = minQ;
+    let hi = maxQ;
+    let fit: { buffer: Buffer; quality: number } | null = null;
+    let smallest: { buffer: Buffer; quality: number } | null = null;
+
+    while (lo <= hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      const candidate = await sharp(inputBuf)
+        .flatten({ background: '#ffffff' })
+        .jpeg({ quality: mid, mozjpeg: true })
+        .toBuffer();
+      if (!smallest || mid < smallest.quality) {
+        smallest = { buffer: candidate, quality: mid };
+      }
+      if (candidate.length <= targetMaxBytes) {
+        fit = { buffer: candidate, quality: mid };
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+
+    return { fit, smallest: smallest! };
+  };
+
+  // Phase 1: Binary-search JPEG quality at target/current resolution with mozjpeg
+  const phase1 = await binarySearchJpeg(working, 12, 92);
+  if (phase1.fit) {
+    return {
+      buffer: phase1.fit.buffer,
+      sizeBytes: phase1.fit.buffer.length,
+      quality: phase1.fit.quality,
+      width: curW,
+      height: curH,
+      dimsReduced: false,
+    };
+  }
+
+  let bestBuf = phase1.smallest.buffer;
+  let bestQuality = phase1.smallest.quality;
   let bestW = curW;
   let bestH = curH;
-
-  // Phase 1: Search JPEG quality at target/current resolution (down to q=12 when exact dimensions matter)
-  for (const q of qualitySteps) {
-    const candidate = await sharp(working)
-      .flatten({ background: '#ffffff' })
-      .jpeg({ quality: q, mozjpeg: false })
-      .toBuffer();
-    bestBuf = candidate;
-    bestQuality = q;
-    bestW = curW;
-    bestH = curH;
-    if (candidate.length <= targetMaxBytes) {
-      return {
-        buffer: candidate,
-        sizeBytes: candidate.length,
-        quality: q,
-        width: curW,
-        height: curH,
-      };
-    }
-  }
 
   // Phase 2: Iteratively scale dimensions by 0.85x if still above KB budget (up to 18 steps down to 16px)
   for (let step = 0; step < 18; step++) {
@@ -2828,31 +3051,30 @@ export async function exportPortalOptimizedJpeg(
       .png()
       .toBuffer();
 
-    for (const q of [65, 45, 30, 20, 12]) {
-      const candidate = await sharp(scaled)
-        .jpeg({ quality: q })
-        .toBuffer();
-      bestBuf = candidate;
-      bestQuality = q;
-      bestW = curW;
-      bestH = curH;
-      if (candidate.length <= targetMaxBytes) {
-        return {
-          buffer: candidate,
-          sizeBytes: candidate.length,
-          quality: q,
-          width: curW,
-          height: curH,
-        };
-      }
+    const attempt = await binarySearchJpeg(scaled, 12, 65);
+    if (attempt.fit) {
+      return {
+        buffer: attempt.fit.buffer,
+        sizeBytes: attempt.fit.buffer.length,
+        quality: attempt.fit.quality,
+        width: curW,
+        height: curH,
+        dimsReduced: true,
+      };
     }
+
+    bestBuf = attempt.smallest.buffer;
+    bestQuality = attempt.smallest.quality;
+    bestW = curW;
+    bestH = curH;
   }
 
   return {
-    buffer: bestBuf!,
-    sizeBytes: bestBuf!.length,
+    buffer: bestBuf,
+    sizeBytes: bestBuf.length,
     quality: bestQuality,
     width: bestW,
     height: bestH,
+    dimsReduced: true,
   };
 }

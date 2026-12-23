@@ -529,7 +529,7 @@ describe('ImageProcessor (Cloud AI / CV Pipeline)', () => {
     expect(cardRes.result.width).toBe(320);
     expect(cardRes.result.height).toBe(200);
 
-    // 6. ID mode preserves subtle pastel background (no lum>204 white washout) & photo timestamp clamp (y===0 && h>0.93 -> 0.92)
+    // 6. ID mode preserves subtle pastel background (no lum>204 white washout) & photo crop is NOT blindly chopped at bottom
     const pastelBuf = await sharp({
       create: { width: 300, height: 200, channels: 3, background: { r: 220, g: 228, b: 238 } },
     })
@@ -559,7 +559,7 @@ describe('ImageProcessor (Cloud AI / CV Pipeline)', () => {
     const pIdx = (100 * 300 + 150) * 3;
     expect(pastelData[pIdx]).toBeLessThan(250);
 
-    // Timestamp clamp when Vision returns crop y=0, h=0.98
+    // Photo crop with y=0, h=0.98 is preserved (blind 8% bottom crop removed)
     globalThis.fetch = vi.fn(async () =>
       new Response(
         JSON.stringify({
@@ -593,7 +593,7 @@ describe('ImageProcessor (Cloud AI / CV Pipeline)', () => {
       mode: 'photo',
       aiBgReplace: 'none',
     });
-    expect(tsRes.result.height).toBe(Math.round(0.92 * 300));
+    expect(tsRes.result.height).toBe(Math.round(0.98 * 300));
   });
 
   it('crops bottom cutout when aadhaarCutoutOnly is true on tall slip and optimizes portal JPEG under KB target', async () => {

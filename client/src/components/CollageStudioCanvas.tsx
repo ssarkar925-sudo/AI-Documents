@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { ArrowLeftRight, GripVertical, ImagePlus, Plus, Scissors, Trash2 } from 'lucide-react';
+import { COLLAGE_PAPER_MM, getCollageGridLayout } from '../collageLayout';
 import { COLLAGE_TEMPLATES } from '../presets';
-import { CollageOptions, CollageTemplate, JobItem, PaperSize } from '../types';
+import { CollageOptions, JobItem, PaperSize } from '../types';
 
 interface CollageStudioCanvasProps {
   items: JobItem[];
@@ -18,46 +19,11 @@ interface CollageStudioCanvasProps {
   onPrintCollage: () => void;
 }
 
-const PAPER_ASPECT: Record<PaperSize, [number, number]> = {
-  A4: [210, 297],
-  '4x6': [4, 6],
-  '5x7': [5, 7],
-  Letter: [8.5, 11],
-};
-
 const BG_OPTIONS: Array<{ value: CollageOptions['bgColor']; label: string }> = [
   { value: '#FFFFFF', label: 'White' },
   { value: '#FDF8F0', label: 'Cream' },
   { value: '#F1F5F9', label: 'Stone' },
 ];
-
-function getGridSlots(template: CollageTemplate): {
-  gridClass: string;
-  slots: Array<{ spanClass?: string; polaroid?: boolean }>;
-} {
-  switch (template) {
-    case '2-up':
-      return { gridClass: 'grid-cols-1 grid-rows-2', slots: [{}, {}] };
-    case '3-hero':
-      return {
-        gridClass: 'grid-cols-2 grid-rows-2',
-        slots: [{ spanClass: 'col-span-2' }, {}, {}],
-      };
-    case '4-grid':
-      return { gridClass: 'grid-cols-2 grid-rows-2', slots: [{}, {}, {}, {}] };
-    case '6-grid':
-      return { gridClass: 'grid-cols-2 grid-rows-3', slots: Array.from({ length: 6 }, () => ({})) };
-    case '9-grid':
-      return { gridClass: 'grid-cols-3 grid-rows-3', slots: Array.from({ length: 9 }, () => ({})) };
-    case 'strip-4':
-      return { gridClass: 'grid-cols-1 grid-rows-4', slots: Array.from({ length: 4 }, () => ({})) };
-    case 'polaroid-4':
-      return {
-        gridClass: 'grid-cols-2 grid-rows-2',
-        slots: Array.from({ length: 4 }, () => ({ polaroid: true })),
-      };
-  }
-}
 
 export const CollageStudioCanvas: React.FC<CollageStudioCanvasProps> = ({
   items,
@@ -76,11 +42,14 @@ export const CollageStudioCanvas: React.FC<CollageStudioCanvasProps> = ({
   const [selectedIdx, setSelectedIdx] = useState<number | null>(null);
   const [dragIdx, setDragIdx] = useState<number | null>(null);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  const pointerDragRef = useRef<{ sourceIdx: number; startX: number; startY: number; moved: boolean } | null>(null);
 
-  const [pw, ph] = PAPER_ASPECT[paper] ?? [4, 6];
+  const dims = COLLAGE_PAPER_MM[paper] ?? COLLAGE_PAPER_MM['4x6'];
   const isLandscape = collage.orientation === 'landscape';
-  const aspectRatio = isLandscape ? `${ph} / ${pw}` : `${pw} / ${ph}`;
-  const { gridClass, slots } = getGridSlots(collage.template);
+  const sheetW = isLandscape ? dims.h : dims.w;
+  const sheetH = isLandscape ? dims.w : dims.h;
+  const aspectRatio = `${sheetW} / ${sheetH}`;
+  const layout = getCollageGridLayout(collage.template, collage.orientation);
   const gapPx = Math.max(0, Math.round(collage.gapMm * 2.5));
 
   const handleCellClick = (idx: number) => {
@@ -99,6 +68,40 @@ export const CollageStudioCanvas: React.FC<CollageStudioCanvasProps> = ({
     }
     onSwapItems(selectedIdx, idx);
     setSelectedIdx(null);
+  };
+
+  const handleCellPointerDown = (idx: number, e: React.PointerEvent<HTMLElement>) => {
+    if (e.pointerType === 'mouse' || !items[idx]) return;
+    pointerDragRef.current = {
+      sourceIdx: idx,
+      startX: e.clientX,
+      startY: e.clientY,
+      moved: false,
+    };
+  };
+
+  const handleCellPointerMove = (e: React.PointerEvent<HTMLElement>) => {
+    const active = pointerDragRef.current;
+    if (!active) return;
+    if (Math.hypot(e.clientX - active.startX, e.clientY - active.startY) > 10) {
+      active.moved = true;
+      setDragIdx(active.sourceIdx);
+      const targetEl = document.elementFromPoint(e.clientX, e.clientY)?.closest('[data-collage-slot]');
+      const slotAttr = targetEl?.getAttribute('data-collage-slot');
+      setHoverIdx(slotAttr !== null && slotAttr !== undefined ? Number(slotAttr) : null);
+    }
+  };
+
+  const handleCellPointerUp = () => {
+    const active = pointerDragRef.current;
+    if (!active) return;
+    pointerDragRef.current = null;
+    if (active.moved && hoverIdx !== null && hoverIdx !== active.sourceIdx) {
+      onSwapItems(active.sourceIdx, hoverIdx);
+      setSelectedIdx(null);
+    }
+    setDragIdx(null);
+    setHoverIdx(null);
   };
 
   return (
@@ -160,6 +163,7 @@ export const CollageStudioCanvas: React.FC<CollageStudioCanvasProps> = ({
             <span>Gap</span>
             <input
               type="range"
+              aria-label="Collage gap in millimeters"
               min={0}
               max={10}
               step={1}
@@ -223,11 +227,11 @@ export const CollageStudioCanvas: React.FC<CollageStudioCanvasProps> = ({
         <div className="flex items-center gap-3 text-xs text-[#57534E]">
           <span className="inline-flex items-center gap-1 font-medium">
             <ArrowLeftRight className="w-3.5 h-3.5 text-[#059669]" />
-            Drag &amp; drop or click any two photos to swap
+            Drag &amp; drop or tap any two photos to swap
           </span>
           <span className="text-[#D6D1C7]">•</span>
           <span className="font-mono font-semibold text-[#18181B]">
-            {paper} · {slots.length} slots · {estimatedPrice}
+            {paper} · {collage.orientation === 'landscape' ? 'Landscape' : 'Portrait'} · {layout.cells.length} slots · {estimatedPrice}
           </span>
         </div>
 
@@ -237,10 +241,13 @@ export const CollageStudioCanvas: React.FC<CollageStudioCanvasProps> = ({
             backgroundColor: collage.bgColor,
             padding: `${Math.max(10, gapPx + 8)}px`,
             gap: `${gapPx}px`,
+            gridTemplateColumns: `repeat(${layout.cols}, minmax(0, 1fr))`,
+            gridTemplateRows: `repeat(${layout.rows}, minmax(0, 1fr))`,
           }}
-          className={`relative grid ${gridClass} max-h-[calc(100vh-270px)] w-auto min-w-[280px] sm:min-w-[360px] rounded-sm shadow-[0_18px_45px_rgba(24,24,27,0.14)] border border-[#E5E1D8] transition-all`}
+          className="relative grid max-h-[calc(100vh-270px)] w-auto min-w-[280px] sm:min-w-[360px] rounded-sm shadow-[0_18px_45px_rgba(24,24,27,0.14)] border border-[#E5E1D8] transition-all"
         >
-          {slots.map((slot, idx) => {
+          {layout.cells.map((slot) => {
+            const idx = slot.index;
             const item = items[idx];
             const isSelected = selectedIdx === idx;
             const isDropTarget = hoverIdx === idx && dragIdx !== null && dragIdx !== idx;
@@ -249,6 +256,10 @@ export const CollageStudioCanvas: React.FC<CollageStudioCanvasProps> = ({
             return (
               <div
                 key={`cell-${idx}`}
+                role="button"
+                tabIndex={0}
+                data-collage-slot={idx}
+                aria-label={item ? `Collage slot ${idx + 1}: ${item.filename}` : `Add photo to slot ${idx + 1}`}
                 draggable={Boolean(item)}
                 onDragStart={() => setDragIdx(idx)}
                 onDragOver={(e) => {
@@ -268,11 +279,23 @@ export const CollageStudioCanvas: React.FC<CollageStudioCanvasProps> = ({
                   setDragIdx(null);
                   setHoverIdx(null);
                 }}
+                onPointerDown={(e) => handleCellPointerDown(idx, e)}
+                onPointerMove={handleCellPointerMove}
+                onPointerUp={handleCellPointerUp}
+                onPointerCancel={handleCellPointerUp}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    handleCellClick(idx);
+                  }
+                }}
                 onClick={() => handleCellClick(idx)}
-                className={`group relative overflow-hidden cursor-pointer transition-all ${
-                  slot.spanClass ?? ''
-                } ${
-                  slot.polaroid ? 'bg-[#FFFFFF] p-2 pb-7 shadow-[0_2px_8px_rgba(24,24,27,0.08)] border border-[#E5E1D8]' : 'rounded-[3px]'
+                style={{
+                  gridColumn: slot.gridColumn,
+                  gridRow: slot.gridRow,
+                }}
+                className={`group relative overflow-hidden cursor-pointer touch-manipulation transition-all ${
+                  slot.isPolaroid ? 'bg-[#FFFFFF] p-2 pb-7 shadow-[0_2px_8px_rgba(24,24,27,0.08)] border border-[#E5E1D8]' : 'rounded-[3px]'
                 } ${
                   isSelected
                     ? 'ring-2 ring-[#059669] ring-offset-1'
@@ -305,7 +328,7 @@ export const CollageStudioCanvas: React.FC<CollageStudioCanvasProps> = ({
                     >
                       <Trash2 className="w-3 h-3" />
                     </button>
-                    {slot.polaroid && (
+                    {slot.isPolaroid && (
                       <div className="absolute bottom-1.5 inset-x-2 text-center text-[9px] font-medium text-[#78716C] truncate">
                         {item.filename.replace(/\.[^.]+$/, '')}
                       </div>

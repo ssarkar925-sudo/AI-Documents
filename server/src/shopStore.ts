@@ -3,16 +3,18 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { SERVER_ROOT } from './jobManager.js';
-import type {
-  PaperSize,
-  PresetId,
-  PrintOrder,
-  PrintOrderConfig,
-  PrintOrderStatus,
-  PrinterProfile,
-  ShopPricing,
-  ShopSettings,
-  ShopStats,
+import { computePinVersion } from './sessionSecurity.js';
+import {
+  HttpError,
+  type PaperSize,
+  type PresetId,
+  type PrintOrder,
+  type PrintOrderConfig,
+  type PrintOrderStatus,
+  type PrinterProfile,
+  type ShopPricing,
+  type ShopSettings,
+  type ShopStats,
 } from './types.js';
 
 export const DEFAULT_SHOP_CONFIG_PATH = process.env.VERCEL
@@ -199,6 +201,7 @@ export class ShopStore {
   private loaded = false;
   private lastSyncedAt = 0;
   private supabaseConnected = false;
+  private inFlightLoad: { promise: Promise<boolean>; force: boolean } | null = null;
 
   constructor(configPathOrOptions: string | ShopStoreOptions = DEFAULT_SHOP_CONFIG_PATH) {
     if (typeof configPathOrOptions === 'string') {
@@ -277,7 +280,33 @@ export class ShopStore {
     };
   }
 
-  private async ensureLoaded(force = false): Promise<void> {
+  private async ensureLoaded(force = false, requireRemote = false): Promise<void> {
+    const cfg = this.getSupabaseConfig();
+    if (this.inFlightLoad && (this.inFlightLoad.force || !force)) {
+      const synced = await this.inFlightLoad.promise;
+      if (requireRemote && cfg && !synced) {
+        throw new HttpError(503, 'Auth state unavailable');
+      }
+      return;
+    }
+    if (this.inFlightLoad && force && !this.inFlightLoad.force) {
+      await this.inFlightLoad.promise;
+    }
+    const promise = this.performLoad(force);
+    this.inFlightLoad = { promise, force };
+    try {
+      const synced = await promise;
+      if (requireRemote && cfg && !synced) {
+        throw new HttpError(503, 'Auth state unavailable');
+      }
+    } finally {
+      if (this.inFlightLoad?.promise === promise) {
+        this.inFlightLoad = null;
+      }
+    }
+  }
+
+  private async performLoad(force = false): Promise<boolean> {
     if (!this.loaded) {
       try {
         const raw = await fs.readFile(this.configPath, 'utf8');
@@ -310,6 +339,7 @@ export class ShopStore {
       }
     }
 
+    let remoteSynced = true;
     const cfg = this.getSupabaseConfig();
     const shouldSyncRemote =
       Boolean(cfg) && (force || !this.loaded || Date.now() - this.lastSyncedAt > 2_000);
@@ -340,11 +370,15 @@ export class ShopStore {
         }
         this.lastSyncedAt = Date.now();
         await this.saveLocal();
+      } else {
+        remoteSynced = false;
+        console.warn('[ShopStore] Remote get_shop_state returned null; preserving cached state');
       }
     }
 
     this.loaded = true;
     this.rolloverIfNewDay();
+    return remoteSynced;
   }
 
   private rolloverIfNewDay(): boolean {
@@ -410,9 +444,13 @@ export class ShopStore {
     return this.pinHash ? 'ui' : 'none';
   }
 
+  getPinVersion(): string {
+    return computePinVersion(process.env.SHOP_PIN?.trim() || this.pinHash);
+  }
+
   async isPinRequired(): Promise<boolean> {
     if (process.env.SHOP_PIN?.trim()) return true;
-    await this.ensureLoaded(true);
+    await this.ensureLoaded(true, true);
     return Boolean(this.pinHash);
   }
 
@@ -440,7 +478,7 @@ export class ShopStore {
       const b = Buffer.from(clean);
       return a.length === b.length && crypto.timingSafeEqual(a, b);
     }
-    await this.ensureLoaded(true);
+    await this.ensureLoaded(true, true);
     if (!this.pinHash) return true;
     if (!clean) return false;
     return verifyPinHash(clean, this.pinHash);
@@ -487,7 +525,7 @@ export class ShopStore {
     await this.saveLocal();
     const cfg = this.getSupabaseConfig();
     if (cfg) {
-      await this.callSupabaseRpc<PrinterProfile>('upsert_printer_profile', {
+      const synced = await this.callSupabaseRpc<PrinterProfile>('upsert_printer_profile', {
         p_shop_id: cfg.shopId,
         p_id: profile.id,
         p_name: profile.name,
@@ -498,6 +536,11 @@ export class ShopStore {
         p_offset_y_mm: profile.offsetYmm,
         p_scale_percent: profile.scalePercent,
       });
+      if (synced) {
+        this.lastSyncedAt = Date.now();
+      }
+    } else {
+      this.lastSyncedAt = Date.now();
     }
     return { ...profile };
   }
@@ -510,10 +553,15 @@ export class ShopStore {
     await this.saveLocal();
     const cfg = this.getSupabaseConfig();
     if (cfg) {
-      await this.callSupabaseRpc<boolean>('delete_printer_profile', {
+      const synced = await this.callSupabaseRpc<boolean>('delete_printer_profile', {
         p_shop_id: cfg.shopId,
         p_id: id,
       });
+      if (synced !== null) {
+        this.lastSyncedAt = Date.now();
+      }
+    } else {
+      this.lastSyncedAt = Date.now();
     }
     return true;
   }
@@ -529,7 +577,7 @@ export class ShopStore {
     await this.saveLocal();
     const cfg = this.getSupabaseConfig();
     if (cfg) {
-      await this.callSupabaseRpc<ShopPricing>('update_shop_pricing', {
+      const synced = await this.callSupabaseRpc<ShopPricing>('update_shop_pricing', {
         p_shop_id: cfg.shopId,
         p_currency: this.pricing.currency,
         p_doc_clean: this.pricing.docClean,
@@ -541,6 +589,11 @@ export class ShopStore {
         p_collage: this.pricing.collage,
         p_portal_export: this.pricing.portalExport,
       });
+      if (synced) {
+        this.lastSyncedAt = Date.now();
+      }
+    } else {
+      this.lastSyncedAt = Date.now();
     }
     return { ...this.pricing };
   }

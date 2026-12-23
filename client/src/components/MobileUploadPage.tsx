@@ -33,6 +33,7 @@ import {
   processJobItems,
   registerJobToken,
   removeJobItem,
+  reorderJobItems,
   startPublicOrder,
   submitCustomerOrder,
   uploadFiles,
@@ -73,6 +74,23 @@ const UI_COPY: Record<
     uploadSub: string;
     chooseFiles: string;
     takePhoto: string;
+    nextEdit: string;
+    editTitle: string;
+    editSub: string;
+    addMore: string;
+    back: string;
+    nextLayout: string;
+    layoutTitle: string;
+    layoutSub: string;
+    paperSize: string;
+    copies: string;
+    addCutMarks: string;
+    reviewPrice: string;
+    reviewTitle: string;
+    reviewSub: string;
+    payAtCounter: string;
+    printType: string;
+    filesLabel: string;
     sentTitle: string;
     tokenLabel: string;
     showToken: string;
@@ -95,6 +113,23 @@ const UI_COPY: Record<
     uploadSub: 'Zero compression — send directly from your phone gallery or camera.',
     chooseFiles: 'Choose Photos or PDF',
     takePhoto: 'Take Photo with Camera',
+    nextEdit: 'Next: Edit',
+    editTitle: 'Crop, Rotate & Clean',
+    editSub: 'Tap any photo to crop, auto-clean, or swap background.',
+    addMore: '+ Add more',
+    back: 'Back',
+    nextLayout: 'Next: Layout & Collage',
+    layoutTitle: 'Layout & Collage',
+    layoutSub: 'Choose a print style, paper size, and number of copies.',
+    paperSize: 'Paper Size',
+    copies: 'Copies',
+    addCutMarks: 'Add Cut Marks',
+    reviewPrice: 'Review & Price',
+    reviewTitle: 'Review & Send Order',
+    reviewSub: 'Confirm your print details and get your counter token.',
+    payAtCounter: 'Pay at counter after printing',
+    printType: 'Print Type',
+    filesLabel: 'Files',
     sentTitle: 'Sent to Print Counter!',
     tokenLabel: 'Your Order Token',
     showToken: 'Show this token at the counter',
@@ -116,6 +151,23 @@ const UI_COPY: Record<
     uploadSub: 'बिना क्वालिटी घटाए सीधे फोन गैलरी या कैमरे से भेजें।',
     chooseFiles: 'फोटो या PDF चुनें',
     takePhoto: 'कैमरे से फोटो लें',
+    nextEdit: 'आगे: एडिट',
+    editTitle: 'क्रॉप, घुमाएँ और साफ करें',
+    editSub: 'क्रॉप, ऑटो-क्लीन या बैकग्राउंड बदलने के लिए फोटो पर टैप करें।',
+    addMore: '+ और जोड़ें',
+    back: 'पीछे',
+    nextLayout: 'आगे: लेआउट और कोलाज',
+    layoutTitle: 'लेआउट और कोलाज',
+    layoutSub: 'प्रिंट स्टाइल, पेपर साइज और कॉपी संख्या चुनें।',
+    paperSize: 'पेपर साइज',
+    copies: 'कॉपी',
+    addCutMarks: 'कट मार्क्स जोड़ें',
+    reviewPrice: 'समीक्षा और मूल्य',
+    reviewTitle: 'ऑर्डर की समीक्षा करें और भेजें',
+    reviewSub: 'विवरण की पुष्टि करें और काउंटर टोकन प्राप्त करें।',
+    payAtCounter: 'प्रिंट के बाद काउंटर पर भुगतान करें',
+    printType: 'प्रिंट प्रकार',
+    filesLabel: 'फाइलें',
     sentTitle: 'प्रिंट काउंटर पर भेज दिया गया!',
     tokenLabel: 'आपका ऑर्डर टोकन',
     showToken: 'काउंटर पर यह टोकन नंबर दिखाएँ',
@@ -137,6 +189,23 @@ const UI_COPY: Record<
     uploadSub: 'গুণমান না কমিয়ে সরাসরি গ্যালারি বা ক্যামেরা থেকে পাঠান।',
     chooseFiles: 'ছবি বা PDF বেছে নিন',
     takePhoto: 'ক্যামেরা দিয়ে ছবি তুলুন',
+    nextEdit: 'পরবর্তী: এডিট',
+    editTitle: 'ক্রপ, ঘোরান ও পরিষ্কার করুন',
+    editSub: 'ক্রপ, অটো-ক্লিন বা ব্যাকগ্রাউন্ড বদলাতে ছবিতে ট্যাপ করুন।',
+    addMore: '+ আরও যোগ করুন',
+    back: 'পিছনে',
+    nextLayout: 'পরবর্তী: লেআউট ও কোলাজ',
+    layoutTitle: 'লেআউট ও কোলাজ',
+    layoutSub: 'প্রিন্ট ধরন, কাগজের মাপ ও কপি সংখ্যা বেছে নিন।',
+    paperSize: 'কাগজের মাপ',
+    copies: 'কপি',
+    addCutMarks: 'কাট মার্ক যোগ করুন',
+    reviewPrice: 'রিভিউ ও দাম',
+    reviewTitle: 'অর্ডার রিভিউ ও পাঠান',
+    reviewSub: 'তথ্য যাচাই করে আপনার কাউন্টার টোকেন নিন।',
+    payAtCounter: 'প্রিন্টের পরে কাউন্টারে পেমেন্ট করুন',
+    printType: 'প্রিন্ট ধরন',
+    filesLabel: 'ফাইল',
     sentTitle: 'প্রিন্ট কাউন্টারে পাঠানো হয়েছে!',
     tokenLabel: 'আপনার অর্ডার টোকেন',
     showToken: 'কাউন্টারে এই টোকেন নম্বরটি দেখান',
@@ -304,7 +373,8 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
   const [lang, setLang] = useState<UiLang>('en');
   const [shopUpiId, setShopUpiId] = useState<string>('');
   const [upiQr, setUpiQr] = useState<{ upiUri: string; upiId: string; qrDataUrl: string } | null>(null);
-  const [portalBusyKb, setPortalBusyKb] = useState<number | null>(null);
+  const [portalBusyPreset, setPortalBusyPreset] = useState<string | null>(null);
+  const [portalItemId, setPortalItemId] = useState<string>('');
   const [portalMsg, setPortalMsg] = useState<string | null>(null);
   const [slot, setSlot] = useState<SlotType | ''>('');
   const [items, setItems] = useState<JobItem[]>([]);
@@ -418,8 +488,14 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
               setTtlMinutes(Math.max(1, Math.round(job.ttlSeconds / 60)));
             }
           }
-        } catch {
-          // Job may still allow uploads on legacy links; keep going silently
+        } catch (err) {
+          if (!cancelled) {
+            setInitError(
+              err instanceof Error
+                ? `This upload link is invalid or has expired (${err.message}). Please scan a fresh QR code at the counter.`
+                : 'This upload link is invalid or has expired. Please scan a fresh QR code at the counter.'
+            );
+          }
         } finally {
           if (!cancelled) setInitializing(false);
         }
@@ -536,6 +612,13 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
       const temp = next[indexA];
       next[indexA] = next[indexB];
       next[indexB] = temp;
+      if (activeJobId) {
+        reorderJobItems(
+          activeJobId,
+          next.map((it) => it.itemId),
+          activeJobToken || undefined
+        ).catch(() => undefined);
+      }
       return next;
     });
   };
@@ -677,7 +760,11 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
   );
 
   const t = UI_COPY[lang];
-  const firstImageItem = items.find((it) => !isPdfItem(it)) ?? null;
+  const imageItems = useMemo(() => items.filter((it) => !isPdfItem(it)), [items]);
+  const selectedPortalItem = useMemo(
+    () => imageItems.find((it) => it.itemId === portalItemId) ?? imageItems[0] ?? null,
+    [imageItems, portalItemId]
+  );
 
   useEffect(() => {
     if (!submittedOrder || !shopUpiId) {
@@ -697,24 +784,33 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
     };
   }, [shopUpiId, submittedOrder]);
 
-  const handlePortalDownload = async (maxKb: 20 | 50) => {
-    if (!activeJobId || !firstImageItem) return;
-    setPortalBusyKb(maxKb);
+  const handlePortalDownload = async (presetOpt: {
+    id: string;
+    label: string;
+    targetMaxKb: number;
+    targetWidthPx?: number;
+    targetHeightPx?: number;
+    isSignature?: boolean;
+  }) => {
+    if (!activeJobId || !selectedPortalItem) return;
+    setPortalBusyPreset(presetOpt.id);
     setPortalMsg(null);
     try {
       const res = await portalExportItem(
         activeJobId,
-        firstImageItem.itemId,
+        selectedPortalItem.itemId,
         {
-          targetMaxKb: maxKb,
-          isSignature: maxKb === 20,
+          targetMaxKb: presetOpt.targetMaxKb,
+          targetWidthPx: presetOpt.targetWidthPx,
+          targetHeightPx: presetOpt.targetHeightPx,
+          isSignature: Boolean(presetOpt.isSignature),
         },
         activeJobToken || undefined
       );
       const url = URL.createObjectURL(res.blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `portal-${maxKb}kb-${firstImageItem.itemId.slice(0, 6)}.jpg`;
+      a.download = `portal-${presetOpt.id}-${selectedPortalItem.itemId.slice(0, 6)}.jpg`;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -723,7 +819,7 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
     } catch (err) {
       setPortalMsg(err instanceof Error ? err.message : 'Portal download failed');
     } finally {
-      setPortalBusyKb(null);
+      setPortalBusyPreset(null);
     }
   };
 
@@ -788,7 +884,7 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                 className="px-2 py-1 rounded-lg border border-[#E5E1D8] bg-[#FFFFFF] hover:bg-[#F4F2EC] text-[11px] font-semibold text-[#57534E] flex items-center gap-1"
               >
                 <RefreshCw className="w-3 h-3" />
-                <span className="hidden xs:inline">New</span>
+                <span className="hidden sm:inline">New</span>
               </button>
             )}
           </div>
@@ -832,7 +928,7 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                 {t.sentTitle}
               </p>
               <div className="py-4 px-5 mt-2 rounded-2xl bg-[#18181B] text-white shadow-md">
-                <p className="text-[11px] font-semibold uppercase tracking-widest text-[#A8A29E]">
+                <p className="text-[11px] font-semibold uppercase tracking-widest text-[#D6D1C7]">
                   {t.tokenLabel}
                 </p>
                 <p className="text-5xl font-black tracking-tight font-mono mt-1">
@@ -898,24 +994,44 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
               </div>
             )}
 
-            {firstImageItem && (
-              <div className="rounded-xl border border-[#E5E1D8] bg-[#FAF9F6] p-3 space-y-2 text-left">
+            {selectedPortalItem && (
+              <div className="rounded-xl border border-[#E5E1D8] bg-[#FAF9F6] p-3 space-y-2.5 text-left">
                 <p className="text-[11px] font-bold text-[#18181B]">{t.portalDownload}</p>
-                <div className="grid grid-cols-2 gap-2">
-                  {([50, 20] as const).map((kb) => (
+                {imageItems.length > 1 && (
+                  <select
+                    aria-label="Select image for portal export"
+                    value={selectedPortalItem.itemId}
+                    onChange={(e) => setPortalItemId(e.target.value)}
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-[#D6D1C7] bg-[#FFFFFF] text-[11px] font-semibold text-[#18181B]"
+                  >
+                    {imageItems.map((img, i) => (
+                      <option key={img.itemId} value={img.itemId}>
+                        #{i + 1} · {img.filename}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      { id: 'photo-20kb', label: 'Photo 20 KB', targetMaxKb: 20, targetWidthPx: 240, targetHeightPx: 300, isSignature: false },
+                      { id: 'photo-50kb', label: 'Photo 50 KB', targetMaxKb: 50, targetWidthPx: 400, targetHeightPx: 500, isSignature: false },
+                      { id: 'sign-20kb', label: 'Signature 20 KB', targetMaxKb: 20, targetWidthPx: 300, targetHeightPx: 120, isSignature: true },
+                    ] as const
+                  ).map((opt) => (
                     <button
-                      key={kb}
+                      key={opt.id}
                       type="button"
-                      disabled={portalBusyKb !== null}
-                      onClick={() => void handlePortalDownload(kb)}
-                      className="py-2 px-2.5 rounded-lg bg-[#FFFFFF] border border-[#E5E1D8] hover:border-[#18181B] text-[11px] font-semibold text-[#18181B] flex items-center justify-center gap-1 disabled:opacity-50"
+                      disabled={portalBusyPreset !== null}
+                      onClick={() => void handlePortalDownload(opt)}
+                      className="py-2 px-1.5 rounded-lg bg-[#FFFFFF] border border-[#E5E1D8] hover:border-[#18181B] text-[10px] font-semibold text-[#18181B] flex flex-col items-center justify-center gap-1 disabled:opacity-50"
                     >
-                      {portalBusyKb === kb ? (
+                      {portalBusyPreset === opt.id ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin text-[#18181B]" />
                       ) : (
                         <Download className="w-3.5 h-3.5 text-[#18181B]" />
                       )}
-                      <span>{kb === 20 ? 'Sign <20 KB' : 'Photo <50 KB'}</span>
+                      <span className="text-center leading-tight">{opt.label}</span>
                     </button>
                   ))}
                 </div>
@@ -1165,7 +1281,7 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                     onClick={() => setStep(2)}
                     className="w-full py-3.5 px-4 rounded-xl bg-[#18181B] hover:bg-[#27272A] text-white text-sm font-bold flex items-center justify-center gap-2 shadow-sm disabled:opacity-40"
                   >
-                    <span>Next: Edit</span>
+                    <span>{t.nextEdit}</span>
                     <ArrowRight className="w-4 h-4" />
                   </button>
                 </div>
@@ -1176,9 +1292,9 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                 <div className="space-y-3.5">
                   <div className="flex items-center justify-between gap-2">
                     <div>
-                      <h2 className="text-base font-bold text-[#18181B]">Crop, Rotate & Clean</h2>
+                      <h2 className="text-base font-bold text-[#18181B]">{t.editTitle}</h2>
                       <p className="text-xs text-[#57534E]">
-                        Tap any photo to crop, auto-clean, or swap background.
+                        {t.editSub}
                       </p>
                     </div>
                     <button
@@ -1186,7 +1302,7 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                       onClick={() => setStep(1)}
                       className="text-xs font-semibold text-[#18181B] hover:underline shrink-0"
                     >
-                      + Add more
+                      {t.addMore}
                     </button>
                   </div>
 
@@ -1322,7 +1438,7 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                       className="py-3 px-4 rounded-xl border border-[#E5E1D8] bg-[#FFFFFF] hover:bg-[#FAF9F6] text-[#18181B] text-sm font-semibold flex items-center gap-1"
                     >
                       <ArrowLeft className="w-4 h-4" />
-                      <span>Back</span>
+                      <span>{t.back}</span>
                     </button>
                     <button
                       type="button"
@@ -1330,7 +1446,7 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                       onClick={() => setStep(3)}
                       className="flex-1 py-3 px-4 rounded-xl bg-[#18181B] hover:bg-[#27272A] text-white text-sm font-bold flex items-center justify-center gap-2 shadow-sm disabled:opacity-40"
                     >
-                      <span>Next: Layout & Collage</span>
+                      <span>{t.nextLayout}</span>
                       <ArrowRight className="w-4 h-4" />
                     </button>
                   </div>
@@ -1341,9 +1457,9 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
               {step === 3 && (
                 <div className="space-y-4">
                   <div>
-                    <h2 className="text-base font-bold text-[#18181B]">Layout & Collage</h2>
+                    <h2 className="text-base font-bold text-[#18181B]">{t.layoutTitle}</h2>
                     <p className="text-xs text-[#57534E]">
-                      Choose a print style, paper size, and number of copies.
+                      {t.layoutSub}
                     </p>
                   </div>
 
@@ -1395,7 +1511,7 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                   <div className="p-3 rounded-xl border border-[#E5E1D8] bg-[#FAF9F6] space-y-3">
                     <div>
                       <label className="block text-[11px] font-bold text-[#18181B] mb-1.5">
-                        Paper Size
+                        {t.paperSize}
                       </label>
                       <div className="grid grid-cols-4 gap-1.5">
                         {PAPER_OPTIONS.map((opt) => (
@@ -1417,7 +1533,7 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
 
                     <div>
                       <label className="block text-[11px] font-bold text-[#18181B] mb-1.5">
-                        Copies
+                        {t.copies}
                       </label>
                       <div className="grid grid-cols-5 gap-1.5">
                         {COPY_OPTIONS.map((c) => (
@@ -1448,7 +1564,7 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                     >
                       <span className="flex items-center gap-1.5">
                         <Scissors className="w-3.5 h-3.5" />
-                        <span>Add Cut Marks</span>
+                        <span>{t.addCutMarks}</span>
                       </span>
                       <span className="text-[11px] font-bold">{cutMarks ? 'ON' : 'OFF'}</span>
                     </button>
@@ -1622,7 +1738,7 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                         value={customerName}
                         onChange={(e) => setCustomerName(e.target.value)}
                         placeholder="e.g. Rahul"
-                        className="w-full px-3 py-2 rounded-xl border border-[#D6D1C7] bg-[#FFFFFF] text-xs text-[#18181B] placeholder:text-[#A8A29E] focus:outline-none focus:ring-2 focus:ring-[#18181B]/30 focus:border-[#18181B]"
+                        className="w-full px-3 py-2 rounded-xl border border-[#D6D1C7] bg-[#FFFFFF] text-xs text-[#18181B] placeholder:text-[#78716C] focus:outline-none focus:ring-2 focus:ring-[#18181B]/30 focus:border-[#18181B]"
                       />
                     </div>
                     <div>
@@ -1635,7 +1751,7 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                         value={note}
                         onChange={(e) => setNote(e.target.value)}
                         placeholder="e.g. glossy paper"
-                        className="w-full px-3 py-2 rounded-xl border border-[#D6D1C7] bg-[#FFFFFF] text-xs text-[#18181B] placeholder:text-[#A8A29E] focus:outline-none focus:ring-2 focus:ring-[#18181B]/30 focus:border-[#18181B]"
+                        className="w-full px-3 py-2 rounded-xl border border-[#D6D1C7] bg-[#FFFFFF] text-xs text-[#18181B] placeholder:text-[#78716C] focus:outline-none focus:ring-2 focus:ring-[#18181B]/30 focus:border-[#18181B]"
                       />
                     </div>
                   </div>
@@ -1647,14 +1763,14 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                       className="py-3 px-4 rounded-xl border border-[#E5E1D8] bg-[#FFFFFF] hover:bg-[#FAF9F6] text-[#18181B] text-sm font-semibold flex items-center gap-1"
                     >
                       <ArrowLeft className="w-4 h-4" />
-                      <span>Back</span>
+                      <span>{t.back}</span>
                     </button>
                     <button
                       type="button"
                       onClick={() => setStep(4)}
                       className="flex-1 py-3 px-4 rounded-xl bg-[#18181B] hover:bg-[#27272A] text-white text-sm font-bold flex items-center justify-center gap-2 shadow-sm"
                     >
-                      <span>Review & Price</span>
+                      <span>{t.reviewPrice}</span>
                       <ArrowRight className="w-4 h-4" />
                     </button>
                   </div>
@@ -1665,9 +1781,9 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
               {step === 4 && (
                 <div className="space-y-4">
                   <div>
-                    <h2 className="text-base font-bold text-[#18181B]">Review & Send Order</h2>
+                    <h2 className="text-base font-bold text-[#18181B]">{t.reviewTitle}</h2>
                     <p className="text-xs text-[#57534E]">
-                      Confirm your print details and get your counter token.
+                      {t.reviewSub}
                     </p>
                   </div>
 
@@ -1675,9 +1791,9 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                   <div className="p-4 rounded-2xl bg-[#ECFDF5] border border-[#A7F3D0] flex items-center justify-between">
                     <div>
                       <p className="text-[11px] font-bold uppercase tracking-wide text-[#065F46]">
-                        Estimated Total
+                        {t.estTotal}
                       </p>
-                      <p className="text-[11px] text-[#57534E]">Pay at counter after printing</p>
+                      <p className="text-[11px] text-[#57534E]">{t.payAtCounter}</p>
                     </div>
                     <div className="text-3xl font-black text-[#18181B]">
                       {sym}
@@ -1702,7 +1818,7 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                   {/* Summary Table */}
                   <div className="rounded-xl border border-[#E5E1D8] bg-[#FAF9F6] divide-y divide-[#E5E1D8] text-xs">
                     <div className="px-3.5 py-2.5 flex items-center justify-between">
-                      <span className="text-[#57534E]">Print Type</span>
+                      <span className="text-[#57534E]">{t.printType}</span>
                       <span className="font-bold text-[#18181B]">
                         {selectedPresetMeta.label}
                         {preset === 'collage'
@@ -1711,15 +1827,15 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                       </span>
                     </div>
                     <div className="px-3.5 py-2.5 flex items-center justify-between">
-                      <span className="text-[#57534E]">Paper Size</span>
+                      <span className="text-[#57534E]">{t.paperSize}</span>
                       <span className="font-bold text-[#18181B]">{paper}</span>
                     </div>
                     <div className="px-3.5 py-2.5 flex items-center justify-between">
-                      <span className="text-[#57534E]">Copies</span>
+                      <span className="text-[#57534E]">{t.copies}</span>
                       <span className="font-bold text-[#18181B]">{copies}</span>
                     </div>
                     <div className="px-3.5 py-2.5 flex items-center justify-between">
-                      <span className="text-[#57534E]">Files</span>
+                      <span className="text-[#57534E]">{t.filesLabel}</span>
                       <span className="font-bold text-[#18181B]">{items.length}</span>
                     </div>
                     <div className="px-3.5 py-2.5 flex items-center justify-between">
@@ -1748,7 +1864,7 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                       className="py-3.5 px-4 rounded-xl border border-[#E5E1D8] bg-[#FFFFFF] hover:bg-[#FAF9F6] text-[#18181B] text-sm font-semibold flex items-center gap-1 disabled:opacity-50"
                     >
                       <ArrowLeft className="w-4 h-4" />
-                      <span>Back</span>
+                      <span>{t.back}</span>
                     </button>
                     <button
                       type="button"

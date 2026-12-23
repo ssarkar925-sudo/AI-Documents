@@ -8,6 +8,7 @@ import { promisify } from 'node:util';
 import cors from 'cors';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import multer from 'multer';
+import { z } from 'zod';
 import {
   exportPortalOptimizedJpeg,
   getConfiguredAiProviders,
@@ -163,13 +164,28 @@ function getLanIpv4Address(): string | null {
   return candidates[0]?.ip ?? null;
 }
 
+export const JOB_ID_RE = /^job_[a-f0-9]{8,32}$/;
+const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+
+const ReorderItemsSchema = z.object({
+  itemIds: z.array(z.string().min(1)).min(1).max(100),
+});
+
+function safeDecodeURIComponent(value: string): string | null {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return null;
+  }
+}
+
 function getCookieValue(cookieHeader: string | undefined, name: string): string {
   if (!cookieHeader) return '';
   for (const part of cookieHeader.split(';')) {
     const eq = part.indexOf('=');
     if (eq === -1) continue;
     if (part.slice(0, eq).trim() === name) {
-      return decodeURIComponent(part.slice(eq + 1).trim());
+      return safeDecodeURIComponent(part.slice(eq + 1).trim()) ?? '';
     }
   }
   return '';
@@ -222,6 +238,7 @@ function matchJobTokenEndpoint(method: string, fullPath: string): string | null 
     ['GET', /^\/api\/jobs\/([^/]+)\/?$/],
     ['POST', /^\/api\/jobs\/([^/]+)\/upload\/?$/],
     ['POST', /^\/api\/jobs\/([^/]+)\/process\/?$/],
+    ['PATCH', /^\/api\/jobs\/([^/]+)\/order\/?$/],
     ['PATCH', /^\/api\/jobs\/([^/]+)\/items\/[^/]+\/?$/],
     ['DELETE', /^\/api\/jobs\/([^/]+)\/items\/[^/]+\/?$/],
     ['POST', /^\/api\/jobs\/([^/]+)\/render-sheet\/?$/],
@@ -234,7 +251,10 @@ function matchJobTokenEndpoint(method: string, fullPath: string): string | null 
   for (const [m, re] of patterns) {
     if (upper === m) {
       const match = re.exec(fullPath);
-      if (match) return decodeURIComponent(match[1]);
+      if (match) {
+        const decoded = safeDecodeURIComponent(match[1]);
+        return decoded && JOB_ID_RE.test(decoded) ? decoded : null;
+      }
     }
   }
   return null;
@@ -262,7 +282,7 @@ export function createApp(options: CreateAppOptions = {}) {
     }
     next();
   });
-  app.use(cors({ origin: true }));
+  app.use(cors({ origin: true, credentials: true }));
   app.use(express.json({ limit: '50mb' }));
 
   const upload = multer({
@@ -274,29 +294,77 @@ export function createApp(options: CreateAppOptions = {}) {
   });
 
   // Health endpoint
-  app.get('/api/health', async (_req: Request, res: Response) => {
-    const configuredProviders = getConfiguredAiProviders();
-    const aiProvider = configuredProviders[0] ?? 'cloud-cv-worker';
-    await shopStore.getStats();
-    const persistenceStatus = shopStore.getPersistenceStatus();
-    const pinRequired = await shopStore.isPinRequired();
-    res.json({
-      ok: true,
-      service: 'docprint-studio-server',
-      version: '2.1.0',
-      aiProvider,
-      configuredProviders,
-      ttlSeconds: jobManager.ttlSeconds,
-      pinRequired,
-      pinSource: shopStore.getPinSource(),
-      ...persistenceStatus,
-    });
+  app.get('/api/health', async (_req: Request, res: Response, next: NextFunction) => {
+    try {
+      const configuredProviders = getConfiguredAiProviders();
+      const aiProvider = configuredProviders[0] ?? 'cloud-cv-worker';
+      await shopStore.getStats();
+      const persistenceStatus = shopStore.getPersistenceStatus();
+      const pinRequired = await shopStore.isPinRequired();
+      res.json({
+        ok: true,
+        service: 'docprint-studio-server',
+        version: '2.1.0',
+        aiProvider,
+        configuredProviders,
+        ttlSeconds: jobManager.ttlSeconds,
+        pinRequired,
+        pinSource: shopStore.getPinSource(),
+        ...persistenceStatus,
+      });
+    } catch (err) {
+      next(err);
+    }
   });
 
   const rateLimiter = new RateLimiter();
+  const applyRateLimit = async (
+    req: Request,
+    res: Response,
+    scope: string,
+    limit: number,
+    seconds = 300,
+  ): Promise<boolean> => {
+    const ip = req.ip || 'unknown';
+    const attempt = await rateLimiter.hit(scope, ip, 'consume', limit, seconds);
+    if (!attempt.allowed) {
+      res.setHeader('Retry-After', String(attempt.retryAfter));
+      res.status(429).json({ error: 'Too many requests. Please wait a moment and try again.' });
+      return false;
+    }
+    return true;
+  };
   const pinBlocked = async (ip: string) => !(await rateLimiter.hit('pin', ip, 'check', 10)).allowed;
   const recordPinFailure = (ip: string) => rateLimiter.hit('pin', ip, 'consume', 10);
   const resetPinFailures = (ip: string) => rateLimiter.hit('pin', ip, 'reset', 10);
+
+  // Internal Vercel Cron endpoint for sweeping expired jobs (including Blob prefixes)
+  app.get('/api/internal/cron-sweep', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const cronSecret = process.env.CRON_SECRET?.trim() || '';
+      const isProd = process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL);
+      if (!cronSecret) {
+        if (isProd) {
+          res.status(503).json({ error: 'CRON_SECRET is not configured' });
+          return;
+        }
+      } else {
+        const authHeader = req.get('authorization') || '';
+        const expected = `Bearer ${cronSecret}`;
+        const a = Buffer.from(authHeader);
+        const b = Buffer.from(expected);
+        if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+          res.status(401).json({ error: 'Unauthorized' });
+          return;
+        }
+      }
+      const swept = await jobManager.sweepExpiredJobs();
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ ok: true, swept });
+    } catch (err) {
+      next(err);
+    }
+  });
 
   const resolveBaseUrl = (req: Request, requestedBase?: string): string => {
     const envPublicBaseUrl = process.env.PUBLIC_BASE_URL?.trim().replace(/\/+$/, '');
@@ -345,6 +413,7 @@ export function createApp(options: CreateAppOptions = {}) {
   // Public UPI payment QR for the shop's configured UPI ID only (no external pa override)
   app.get('/api/public/upi-qr', async (req: Request, res: Response, next: NextFunction) => {
     try {
+      if (!(await applyRateLimit(req, res, 'public-upi-qr', 60))) return;
       const settings = await shopStore.getSettings();
       const upiId = (settings.upiId || '').trim();
       if (!upiId) {
@@ -402,8 +471,58 @@ export function createApp(options: CreateAppOptions = {}) {
   });
 
   const { sign: signSessionToken, verify: verifySessionToken } = createSessionSigner();
+  const setSessionCookie = (res: Response): string => {
+    const sessionToken = signSessionToken(Date.now() + SESSION_TTL_MS, shopStore.getPinVersion());
+    res.cookie('docprint_session', sessionToken, {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL),
+      sameSite: 'lax',
+      path: '/api',
+      maxAge: SESSION_TTL_MS,
+    });
+    return sessionToken;
+  };
+  const clearSessionCookie = (res: Response): void => {
+    res.clearCookie('docprint_session', {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL),
+      sameSite: 'lax',
+      path: '/api',
+    });
+  };
+  const extractSessionToken = (req: Request): string =>
+    req.get('x-shop-session')?.trim() ||
+    getCookieValue(req.headers.cookie, 'docprint_session') ||
+    '';
 
-  // Verify optional Shop PIN (rate-limited, signed session token)
+  // Read current auth session status (never returns 401)
+  app.get('/api/auth/session', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const pinRequired = await shopStore.isPinRequired();
+      const pinSource = shopStore.getPinSource();
+      res.setHeader('Cache-Control', 'no-store');
+      if (!pinRequired) {
+        res.json({ authenticated: true, pinRequired: false, pinSource });
+        return;
+      }
+      const sessionToken = extractSessionToken(req);
+      const authenticated = Boolean(
+        sessionToken && verifySessionToken(sessionToken, shopStore.getPinVersion()),
+      );
+      res.json({ authenticated, pinRequired: true, pinSource });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Clear counter HttpOnly session cookie
+  app.post('/api/auth/logout', (_req: Request, res: Response) => {
+    clearSessionCookie(res);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true });
+  });
+
+  // Verify optional Shop PIN (rate-limited, signed session token bound to PIN version)
   app.post('/api/auth/verify-pin', async (req: Request, res: Response, next: NextFunction) => {
     try {
       const pinRequired = await shopStore.isPinRequired();
@@ -413,7 +532,6 @@ export function createApp(options: CreateAppOptions = {}) {
       }
 
       const ip = req.ip || 'unknown';
-      const now = Date.now();
       if (await pinBlocked(ip)) {
         res.status(429).json({ ok: false, error: 'Too many failed PIN attempts. Wait 5 minutes.' });
         return;
@@ -423,13 +541,7 @@ export function createApp(options: CreateAppOptions = {}) {
       const valid = await shopStore.verifyCounterPin(provided);
       if (valid) {
         await resetPinFailures(ip);
-        const sessionToken = signSessionToken(now + 12 * 60 * 60 * 1000);
-        res.cookie('docprint_session', sessionToken, {
-          httpOnly: true,
-          secure: process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL),
-          sameSite: 'lax',
-          path: '/api',
-        });
+        const sessionToken = setSessionCookie(res);
         res.json({ ok: true, pinRequired: true, sessionToken });
         return;
       }
@@ -441,6 +553,22 @@ export function createApp(options: CreateAppOptions = {}) {
     }
   });
 
+  // Reject malformed / invalid jobId early before auth or filesystem operations
+  const validateJobIdParam = (req: Request, res: Response, next: NextFunction) => {
+    const trimmedPath = req.path.replace(/^\/+/, '');
+    if (!trimmedPath) {
+      next();
+      return;
+    }
+    const rawSegment = trimmedPath.split('/')[0];
+    const decoded = safeDecodeURIComponent(rawSegment);
+    if (!decoded || !JOB_ID_RE.test(decoded)) {
+      res.status(400).json({ error: 'Invalid job ID format' });
+      return;
+    }
+    next();
+  };
+
   // Optional SHOP_PIN protection for counter & shop endpoints
   const requireShopPin = async (req: Request, res: Response, next: NextFunction) => {
     const pinRequired = await shopStore.isPinRequired();
@@ -449,11 +577,8 @@ export function createApp(options: CreateAppOptions = {}) {
       return;
     }
 
-    const sessionToken =
-      req.get('x-shop-session')?.trim() ||
-      getCookieValue(req.headers.cookie, 'docprint_session') ||
-      '';
-    if (sessionToken && verifySessionToken(sessionToken)) {
+    const sessionToken = extractSessionToken(req);
+    if (sessionToken && verifySessionToken(sessionToken, shopStore.getPinVersion())) {
       next();
       return;
     }
@@ -491,7 +616,7 @@ export function createApp(options: CreateAppOptions = {}) {
     res.status(401).json({ error: 'Shop PIN required or invalid' });
   };
 
-  app.use('/api/jobs', (req, res, next) => void requireShopPin(req, res, next).catch(next));
+  app.use('/api/jobs', validateJobIdParam, (req, res, next) => void requireShopPin(req, res, next).catch(next));
   app.use('/api/shop', (req, res, next) => void requireShopPin(req, res, next).catch(next));
 
   // Create ephemeral job
@@ -499,8 +624,8 @@ export function createApp(options: CreateAppOptions = {}) {
     try {
       const requestedBase =
         typeof req.body?.baseUrl === 'string' && req.body.baseUrl.trim()
-          ? req.body.baseUrl.trim()
-          : '';
+          ? sanitizeHttpOrigin(req.body.baseUrl) ?? undefined
+          : undefined;
       const baseUrl = resolveBaseUrl(req, requestedBase);
 
       const currentSettings = await shopStore.getSettings();
@@ -576,6 +701,14 @@ export function createApp(options: CreateAppOptions = {}) {
   // Upload files (multipart 'files'/'file') or JSON { dataUrl, filename, slot, token }
   app.post(
     '/api/jobs/:jobId/upload',
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        if (!(await applyRateLimit(req, res, 'job-upload', 60))) return;
+        next();
+      } catch (err) {
+        next(err);
+      }
+    },
     upload.fields([
       { name: 'files', maxCount: 20 },
       { name: 'file', maxCount: 20 },
@@ -590,8 +723,9 @@ export function createApp(options: CreateAppOptions = {}) {
         }
 
         const token =
-          (typeof req.query.token === 'string' ? req.query.token : undefined) ??
-          (typeof req.body?.token === 'string' ? req.body.token : undefined);
+          (typeof req.query.token === 'string' && req.query.token.trim() ? req.query.token.trim() : undefined) ??
+          (req.get('x-job-token')?.trim() || undefined) ??
+          (typeof req.body?.token === 'string' && req.body.token.trim() ? req.body.token.trim() : undefined);
 
         if (token && !(await jobManager.verifyUploadTokenAsync(jobId, token))) {
           res.status(403).json({ error: 'Invalid upload token' });
@@ -704,6 +838,56 @@ export function createApp(options: CreateAppOptions = {}) {
         uploaded: addedItems,
         items: updatedJob?.items ?? addedItems,
       });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Persist custom item ordering (e.g. collage layout drag-and-drop)
+  app.patch('/api/jobs/:jobId/order', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const jobId = param(req.params.jobId);
+      const parsed = ReorderItemsSchema.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid itemIds order payload', details: parsed.error.flatten() });
+        return;
+      }
+      const maybeReorder = (jobManager as {
+        reorderItems?: (id: string, ids: string[]) => Promise<unknown>;
+      }).reorderItems;
+      if (typeof maybeReorder === 'function') {
+        const updated = await maybeReorder.call(jobManager, jobId, parsed.data.itemIds);
+        if (!updated) {
+          res.status(404).json({ error: 'Job not found or expired' });
+          return;
+        }
+        res.setHeader('Cache-Control', 'no-store');
+        res.json(updated);
+        return;
+      }
+      const job = await jobManager.ensureJob(jobId);
+      if (!job) {
+        res.status(404).json({ error: 'Job not found or expired' });
+        return;
+      }
+      const byId = new Map(job.items.map((item) => [item.itemId, item]));
+      const seen = new Set<string>();
+      const reordered = [];
+      for (const id of parsed.data.itemIds) {
+        const found = byId.get(id);
+        if (found && !seen.has(id)) {
+          reordered.push(found);
+          seen.add(id);
+        }
+      }
+      for (const item of job.items) {
+        if (!seen.has(item.itemId)) reordered.push(item);
+      }
+      job.items = reordered;
+      await jobManager.syncJob(job);
+      const updated = await jobManager.ensurePublicJob(jobId);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(updated);
     } catch (err) {
       next(err);
     }
@@ -842,6 +1026,7 @@ export function createApp(options: CreateAppOptions = {}) {
   // Process items through Cloud AI / CV Pipeline
   app.post('/api/jobs/:jobId/process', async (req: Request, res: Response, next: NextFunction) => {
     try {
+      if (!(await applyRateLimit(req, res, 'job-process', 60))) return;
       const job = await jobManager.ensureJob(param(req.params.jobId));
       if (!job) {
         res.status(404).json({ error: 'Job not found or expired' });
@@ -889,6 +1074,7 @@ export function createApp(options: CreateAppOptions = {}) {
   // Render 300 DPI print sheet (PDF, JPEG, or preview-png)
   app.post('/api/jobs/:jobId/render-sheet', async (req: Request, res: Response, next: NextFunction) => {
     try {
+      if (!(await applyRateLimit(req, res, 'job-render-sheet', 60))) return;
       const job = await jobManager.ensureJob(param(req.params.jobId));
       if (!job) {
         res.status(404).json({ error: 'Job not found or expired' });
@@ -902,7 +1088,7 @@ export function createApp(options: CreateAppOptions = {}) {
       }
 
       jobManager.touchJob(job.jobId);
-      const renderInput = { ...parsed.data };
+      const renderInput: typeof parsed.data & { scalePercent?: number } = { ...parsed.data };
       await jobManager.ensureItemFilesLocal(job, renderInput.itemIds);
       if (renderInput.printerProfileId) {
         const profile = await shopStore.getProfileById(renderInput.printerProfileId);
@@ -912,6 +1098,9 @@ export function createApp(options: CreateAppOptions = {}) {
           }
           if (req.body?.offsetYmm === undefined) {
             renderInput.offsetYmm = profile.offsetYmm;
+          }
+          if (profile.scalePercent !== undefined) {
+            renderInput.scalePercent = profile.scalePercent;
           }
         }
       }
@@ -942,6 +1131,7 @@ export function createApp(options: CreateAppOptions = {}) {
   // Submit self-service print order into daily counter queue (jobToken OR counter auth)
   app.post('/api/jobs/:jobId/submit', async (req: Request, res: Response, next: NextFunction) => {
     try {
+      if (!(await applyRateLimit(req, res, 'job-submit', 30))) return;
       const jobId = param(req.params.jobId);
       const job = await jobManager.ensureJob(jobId);
       if (!job) {
@@ -1005,6 +1195,7 @@ export function createApp(options: CreateAppOptions = {}) {
     '/api/jobs/:jobId/items/:itemId/portal-export',
     async (req: Request, res: Response, next: NextFunction) => {
       try {
+        if (!(await applyRateLimit(req, res, 'job-portal-export', 60))) return;
         const jobId = param(req.params.jobId);
         const itemId = param(req.params.itemId);
         const job = await jobManager.ensureJob(jobId);
@@ -1151,7 +1342,13 @@ export function createApp(options: CreateAppOptions = {}) {
         return;
       }
       const result = await shopStore.setCounterPin(rawPin || null);
-      res.json({ ok: true, pinRequired: result.pinSource !== 'none', pinSource: result.pinSource });
+      if (result.pinSource !== 'none') {
+        const sessionToken = setSessionCookie(res);
+        res.json({ ok: true, pinRequired: true, pinSource: result.pinSource, sessionToken });
+        return;
+      }
+      clearSessionCookie(res);
+      res.json({ ok: true, pinRequired: false, pinSource: result.pinSource });
     } catch (err) {
       next(err);
     }
@@ -1195,13 +1392,8 @@ export function createApp(options: CreateAppOptions = {}) {
     try {
       const requestedOrigin =
         typeof req.query.baseUrl === 'string' ? sanitizeHttpOrigin(req.query.baseUrl) : null;
-      const envOrigin = sanitizeHttpOrigin(process.env.PUBLIC_BASE_URL);
-      const headerOrigin = sanitizeHttpOrigin(
-        typeof req.headers.origin === 'string' ? req.headers.origin : null,
-      );
-      const host = req.get('host');
-      const reqOrigin = host ? sanitizeHttpOrigin(`${req.protocol}://${host}`) : null;
-      const resolvedOrigin = requestedOrigin || envOrigin || headerOrigin || reqOrigin || 'http://localhost:5173';
+      const resolvedOrigin =
+        resolveBaseUrl(req, requestedOrigin ?? undefined) || 'http://localhost:5173';
       const orderUrl = `${resolvedOrigin}/order`;
 
       const settings = await shopStore.getSettings();
@@ -1226,6 +1418,10 @@ export function createApp(options: CreateAppOptions = {}) {
   app.post('/api/shop/print-silent', async (req: Request, res: Response, next: NextFunction) => {
     try {
       const jobId = typeof req.body?.jobId === 'string' ? req.body.jobId : '';
+      if (!JOB_ID_RE.test(jobId)) {
+        res.status(400).json({ error: 'Invalid job ID format' });
+        return;
+      }
       const job = await jobManager.ensureJob(jobId);
       if (!job) {
         res.status(404).json({ error: 'Job not found or expired' });
@@ -1264,7 +1460,10 @@ export function createApp(options: CreateAppOptions = {}) {
         return;
       }
 
-      const renderInput = { ...parsedSheet.data, format: 'pdf' as const };
+      const renderInput: typeof parsedSheet.data & { format: 'pdf'; scalePercent?: number } = {
+        ...parsedSheet.data,
+        format: 'pdf' as const,
+      };
       if (renderInput.printerProfileId) {
         const profile = await shopStore.getProfileById(renderInput.printerProfileId);
         if (profile) {
@@ -1273,6 +1472,9 @@ export function createApp(options: CreateAppOptions = {}) {
           }
           if (req.body?.sheetPayload?.offsetYmm === undefined) {
             renderInput.offsetYmm = profile.offsetYmm;
+          }
+          if (profile.scalePercent !== undefined) {
+            renderInput.scalePercent = profile.scalePercent;
           }
         }
       }
@@ -1349,6 +1551,10 @@ export function createApp(options: CreateAppOptions = {}) {
       }
 
       if (jobId) {
+        if (!JOB_ID_RE.test(jobId)) {
+          res.status(400).json({ error: 'Invalid job ID format' });
+          return;
+        }
         const job = await jobManager.ensureJob(jobId);
         if (!job) {
           res.status(404).json({ error: 'Job not found or expired' });
@@ -1462,12 +1668,16 @@ export function createApp(options: CreateAppOptions = {}) {
       res.status(err.status).json({ error: err.message });
       return;
     }
+    if (err instanceof URIError) {
+      res.status(400).json({ error: 'Malformed URL encoding' });
+      return;
+    }
     if (err instanceof multer.MulterError) {
       res.status(400).json({ error: err.message });
       return;
     }
-    const message = err instanceof Error ? err.message : 'Internal server error';
-    res.status(500).json({ error: message });
+    console.error('[DocPrint API] Unhandled error:', err);
+    res.status(500).json({ error: 'Internal server error' });
   });
 
   return { app, jobManager };

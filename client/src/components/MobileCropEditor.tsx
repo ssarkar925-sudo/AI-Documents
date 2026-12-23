@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   FlipHorizontal2,
@@ -268,6 +268,16 @@ export const MobileCropEditor: React.FC<MobileCropEditorProps> = ({
 
   const cropModified = !isFullCrop(crop);
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !busy) {
+        onCancel();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [busy, onCancel]);
+
   const handlePointerDown = (handle: HandleType, e: React.PointerEvent<HTMLElement>) => {
     if (busy || deltaRot !== 0) return;
     const frame = frameRef.current;
@@ -374,7 +384,7 @@ export const MobileCropEditor: React.FC<MobileCropEditorProps> = ({
     activeFilter.patch.aiBgReplace === 'white'
       ? 'bg-[#FFFFFF]'
       : activeFilter.patch.aiBgReplace === 'passport-blue'
-        ? 'bg-[#D1FAE5]'
+        ? 'bg-[#DCEBFA]'
         : 'bg-[#E5E1D8]';
 
   return (
@@ -459,10 +469,10 @@ export const MobileCropEditor: React.FC<MobileCropEditorProps> = ({
                   {/* 4 Corner Drag Handles */}
                   {(
                     [
-                      { id: 'nw', pos: '-top-3.5 -left-3.5', bar: 'top-2.5 left-2.5 border-t-4 border-l-4 rounded-tl' },
-                      { id: 'ne', pos: '-top-3.5 -right-3.5', bar: 'top-2.5 right-2.5 border-t-4 border-r-4 rounded-tr' },
-                      { id: 'sw', pos: '-bottom-3.5 -left-3.5', bar: 'bottom-2.5 left-2.5 border-b-4 border-l-4 rounded-bl' },
-                      { id: 'se', pos: '-bottom-3.5 -right-3.5', bar: 'bottom-2.5 right-2.5 border-b-4 border-r-4 rounded-br' },
+                      { id: 'nw', pos: '-top-3.5 -left-3.5', cursor: 'cursor-nwse-resize', bar: 'top-2.5 left-2.5 border-t-4 border-l-4 rounded-tl' },
+                      { id: 'ne', pos: '-top-3.5 -right-3.5', cursor: 'cursor-nesw-resize', bar: 'top-2.5 right-2.5 border-t-4 border-r-4 rounded-tr' },
+                      { id: 'sw', pos: '-bottom-3.5 -left-3.5', cursor: 'cursor-nesw-resize', bar: 'bottom-2.5 left-2.5 border-b-4 border-l-4 rounded-bl' },
+                      { id: 'se', pos: '-bottom-3.5 -right-3.5', cursor: 'cursor-nwse-resize', bar: 'bottom-2.5 right-2.5 border-b-4 border-r-4 rounded-br' },
                     ] as const
                   ).map((h) => (
                     <button
@@ -473,7 +483,7 @@ export const MobileCropEditor: React.FC<MobileCropEditorProps> = ({
                       onPointerMove={handlePointerMove}
                       onPointerUp={handlePointerUp}
                       onPointerCancel={handlePointerUp}
-                      className={`absolute ${h.pos} w-9 h-9 touch-none cursor-nwse-resize flex items-center justify-center z-10`}
+                      className={`absolute ${h.pos} w-9 h-9 touch-none ${h.cursor} flex items-center justify-center z-10`}
                     >
                       <span className={`absolute w-4 h-4 border-[#FFFFFF] shadow-sm ${h.bar}`} />
                       <span className="w-2.5 h-2.5 rounded-full bg-[#18181B] border border-white shadow" />
@@ -484,8 +494,8 @@ export const MobileCropEditor: React.FC<MobileCropEditorProps> = ({
             </div>
 
             {deltaRot !== 0 && (
-              <div className="absolute bottom-2 left-1/2 -translate-x-1/2 px-2.5 py-1 rounded-full bg-[#18181B]/80 text-white text-[11px] font-medium whitespace-nowrap">
-                Rotated +{deltaRot}° · Tap Apply to crop cleanly
+              <div className="absolute bottom-2 left-1/2 -translate-x-1/2 px-2.5 py-1 rounded-full bg-[#18181B]/85 text-white text-[11px] font-medium whitespace-nowrap">
+                Rotated +{deltaRot}° · Apply rotation first, then re-open to crop
               </div>
             )}
             {deltaRot === 0 && (

@@ -20,6 +20,40 @@ export const DEFAULT_TMP_JOBS_DIR = process.env.VERCEL
 
 export const DEFAULT_TTL_SECONDS = 30 * 60; // 30 minutes
 export const PROXY_MAX_DIMENSION = 2048;
+export const JOB_ID_REGEX = /^job_[a-f0-9]{8,32}$/;
+const MAX_PDF_INFLATE_BYTES = 64 * 1024 * 1024;
+const MAX_DECODED_PIXELS = 64_000_000;
+const MAX_DECODED_DIM = 16_384;
+const TOUCH_SYNC_DEBOUNCE_MS = 1_500;
+const MAX_TOMBSTONES = 5_000;
+const ENCRYPTED_PDF_MESSAGE =
+  'Password-protected PDFs are not supported — please unlock the PDF first.';
+
+export interface WipeJobResult {
+  existed: boolean;
+  deletedBlobs: number;
+  warnings: string[];
+}
+
+export function isValidJobId(jobId: string): boolean {
+  return typeof jobId === 'string' && JOB_ID_REGEX.test(jobId);
+}
+
+function safeBasename(filePath: string): string {
+  const parts = filePath.split(/[\\/]/);
+  return parts[parts.length - 1] || '';
+}
+
+function isPathWithinDir(candidatePath: string, baseDir: string): boolean {
+  const resolvedBase = path.resolve(baseDir);
+  const resolvedCandidate = path.resolve(candidatePath);
+  const baseWithSep = resolvedBase.endsWith(path.sep) ? resolvedBase : `${resolvedBase}${path.sep}`;
+  return resolvedCandidate.startsWith(baseWithSep);
+}
+
+function sanitizeSvgText(text: string): string {
+  return text.replace(/[\x00-\x1F\x7F<>&"']/g, '');
+}
 
 export interface JobManagerOptions {
   tmpJobsDir?: string;
@@ -110,7 +144,14 @@ function decodeBmpToRaw(buffer: Buffer): { data: Buffer; width: number; height: 
   const bpp = buffer.readUInt16LE(28);
   const compression = buffer.readUInt32LE(30);
 
-  if (width <= 0 || height <= 0 || (compression !== 0 && compression !== 3)) {
+  if (
+    width <= 0 ||
+    height <= 0 ||
+    width > MAX_DECODED_DIM ||
+    height > MAX_DECODED_DIM ||
+    width * height > MAX_DECODED_PIXELS ||
+    (compression !== 0 && compression !== 3)
+  ) {
     throw new Error(`Unsupported BMP format (bpp=${bpp}, compression=${compression})`);
   }
   if (bpp !== 24 && bpp !== 32 && bpp !== 8) {
@@ -128,17 +169,19 @@ function decodeBmpToRaw(buffer: Buffer): { data: Buffer; width: number; height: 
   for (let y = 0; y < height; y++) {
     const srcY = topDown ? y : height - 1 - y;
     const rowStart = pixelOffset + srcY * rowStride;
-    if (rowStart + Math.ceil((width * bpp) / 8) > buffer.length) break;
+    if (rowStart < 0 || rowStart + Math.ceil((width * bpp) / 8) > buffer.length) break;
 
     for (let x = 0; x < width; x++) {
       const dstIdx = (y * width + x) * channels;
       if (bpp === 24) {
         const srcIdx = rowStart + x * 3;
+        if (srcIdx + 2 >= buffer.length) break;
         out[dstIdx] = buffer[srcIdx + 2]; // R
         out[dstIdx + 1] = buffer[srcIdx + 1]; // G
         out[dstIdx + 2] = buffer[srcIdx]; // B
       } else if (bpp === 32) {
         const srcIdx = rowStart + x * 4;
+        if (srcIdx + 3 >= buffer.length) break;
         out[dstIdx] = buffer[srcIdx + 2];
         out[dstIdx + 1] = buffer[srcIdx + 1];
         out[dstIdx + 2] = buffer[srcIdx];
@@ -146,9 +189,15 @@ function decodeBmpToRaw(buffer: Buffer): { data: Buffer; width: number; height: 
       } else {
         const idx = buffer[rowStart + x];
         const palIdx = paletteOffset + idx * 4;
-        out[dstIdx] = buffer[palIdx + 2] ?? idx;
-        out[dstIdx + 1] = buffer[palIdx + 1] ?? idx;
-        out[dstIdx + 2] = buffer[palIdx] ?? idx;
+        if (palIdx >= 0 && palIdx + 2 < buffer.length) {
+          out[dstIdx] = buffer[palIdx + 2];
+          out[dstIdx + 1] = buffer[palIdx + 1];
+          out[dstIdx + 2] = buffer[palIdx];
+        } else {
+          out[dstIdx] = idx;
+          out[dstIdx + 1] = idx;
+          out[dstIdx + 2] = idx;
+        }
       }
     }
   }
@@ -176,12 +225,15 @@ async function extractBestRasterFromXObjects(
     const imgW = wObj instanceof PDFNumber ? wObj.asNumber() : 0;
     const imgH = hObj instanceof PDFNumber ? hObj.asNumber() : 0;
     const area = imgW * imgH;
+    if (imgW > MAX_DECODED_DIM || imgH > MAX_DECODED_DIM || area > MAX_DECODED_PIXELS) continue;
 
     if (filter === PDFName.of('DCTDecode')) {
       const rawBytes = Buffer.from(obj.contents);
       if (!bestRaster || area > bestRaster.area) {
         try {
-          const { data, info } = await sharp(rawBytes).png().toBuffer({ resolveWithObject: true });
+          const { data, info } = await sharp(rawBytes, { limitInputPixels: MAX_DECODED_PIXELS })
+            .png()
+            .toBuffer({ resolveWithObject: true });
           bestRaster = {
             buffer: data,
             area: area || rawBytes.length,
@@ -193,8 +245,15 @@ async function extractBestRasterFromXObjects(
         }
       }
     } else if (filter === PDFName.of('FlateDecode') && imgW > 0 && imgH > 0) {
+      const decodeParms = dict.lookupMaybe(PDFName.of('DecodeParms'), PDFDict);
+      const predictorObj = decodeParms?.get(PDFName.of('Predictor'));
+      const predictor = predictorObj instanceof PDFNumber ? predictorObj.asNumber() : 1;
+      if (predictor > 1) continue;
+
       try {
-        const inflated = zlib.inflateSync(Buffer.from(obj.contents));
+        const inflated = zlib.inflateSync(Buffer.from(obj.contents), {
+          maxOutputLength: MAX_PDF_INFLATE_BYTES,
+        });
         const cs = dict.get(PDFName.of('ColorSpace'));
         const isGray = cs === PDFName.of('DeviceGray');
         const channels = isGray ? 1 : 3;
@@ -202,6 +261,7 @@ async function extractBestRasterFromXObjects(
           const slice = inflated.subarray(0, imgW * imgH * channels);
           const pngBuf = await sharp(slice, {
             raw: { width: imgW, height: imgH, channels: channels as 1 | 3 },
+            limitInputPixels: MAX_DECODED_PIXELS,
           })
             .png()
             .toBuffer();
@@ -210,7 +270,7 @@ async function extractBestRasterFromXObjects(
           }
         }
       } catch {
-        // ignore unsupported predictors/colorspaces
+        // ignore unsupported predictors/colorspaces or zip-bomb payloads exceeding maxOutputLength
       }
     }
   }
@@ -285,7 +345,7 @@ async function rasterizePdfPage(
     .filter((t) => t.length >= 2)
     .slice(0, 18);
 
-  const escapedName = filename.replace(/[<>&"']/g, '');
+  const escapedName = sanitizeSvgText(filename);
   const linesXml = (matches.length > 0
     ? matches
     : [
@@ -296,9 +356,8 @@ async function rasterizePdfPage(
   )
     .map(
       (line, idx) =>
-        `<text x="160" y="${260 + idx * 84}" font-family="Arial, sans-serif" font-size="44" fill="#0f172a">${line.replace(
-          /[<>&"']/g,
-          '',
+        `<text x="160" y="${260 + idx * 84}" font-family="Arial, sans-serif" font-size="44" fill="#0f172a">${sanitizeSvgText(
+          line,
         )}</text>`,
     )
     .join('\n');
@@ -315,20 +374,42 @@ async function rasterizePdfPage(
   return { pngBuffer, width: targetW, height: targetH, pageCount };
 }
 
+async function loadSupportedPdfDocument(pdfBuffer: Buffer): Promise<PDFDocument> {
+  let pdfDoc: PDFDocument;
+  try {
+    pdfDoc = await PDFDocument.load(pdfBuffer, { ignoreEncryption: true });
+  } catch (err) {
+    throw new HttpError(
+      400,
+      `Invalid or unreadable PDF file: ${err instanceof Error ? err.message : 'decode error'}`,
+    );
+  }
+  if (pdfDoc.isEncrypted) {
+    throw new HttpError(400, ENCRYPTED_PDF_MESSAGE);
+  }
+  return pdfDoc;
+}
+
 /**
  * Handles single-page PDF upload using pdf-lib.
  */
 async function rasterizePdfUpload(
   pdfBuffer: Buffer,
   filename: string,
+  preloadedPdfDoc?: PDFDocument,
 ): Promise<{ pngBuffer: Buffer; width: number; height: number; pageCount: number }> {
-  const pdfDoc = await PDFDocument.load(pdfBuffer, { ignoreEncryption: true });
+  const pdfDoc = preloadedPdfDoc ?? (await loadSupportedPdfDocument(pdfBuffer));
+  if (pdfDoc.isEncrypted) {
+    throw new HttpError(400, ENCRYPTED_PDF_MESSAGE);
+  }
   return rasterizePdfPage(pdfDoc, 0, pdfBuffer, filename);
 }
 
 export class JobManager {
   private readonly jobs = new Map<string, JobRecord>();
   private readonly sseClients = new Map<string, Set<Response>>();
+  private readonly wipedJobs = new Set<string>();
+  private readonly touchSyncTimers = new Map<string, NodeJS.Timeout>();
   private readonly explicitUseBlob?: boolean;
   public readonly tmpJobsDir: string;
   public ttlSeconds: number;
@@ -344,6 +425,38 @@ export class JobManager {
     this.ttlSeconds = Math.max(300, Math.min(7200, Math.round(ttlSeconds)));
   }
 
+  private assertValidJobId(jobId: string): string {
+    if (!isValidJobId(jobId)) {
+      throw new HttpError(400, 'Invalid job ID');
+    }
+    return jobId;
+  }
+
+  getJobDir(jobId: string): string {
+    this.assertValidJobId(jobId);
+    const resolvedDir = path.resolve(this.tmpJobsDir, jobId);
+    if (!isPathWithinDir(resolvedDir, this.tmpJobsDir)) {
+      throw new HttpError(400, 'Invalid job ID');
+    }
+    return resolvedDir;
+  }
+
+  private markWiped(jobId: string): void {
+    if (this.wipedJobs.size >= MAX_TOMBSTONES) {
+      const oldest = this.wipedJobs.values().next().value;
+      if (oldest) this.wipedJobs.delete(oldest);
+    }
+    this.wipedJobs.add(jobId);
+  }
+
+  private clearTouchSyncTimer(jobId: string): void {
+    const existing = this.touchSyncTimers.get(jobId);
+    if (existing) {
+      clearTimeout(existing);
+      this.touchSyncTimers.delete(jobId);
+    }
+  }
+
   private isBlobEnabled(): boolean {
     if (this.explicitUseBlob === false) return false;
     if (this.explicitUseBlob === true) return Boolean(process.env.BLOB_READ_WRITE_TOKEN);
@@ -351,25 +464,97 @@ export class JobManager {
   }
 
   private blobKey(jobId: string, filename: string): string {
-    return `jobs/${jobId}/${filename}`;
+    this.assertValidJobId(jobId);
+    const base = safeBasename(filename);
+    if (!base || base === '.' || base === '..') {
+      throw new HttpError(400, 'Invalid blob filename');
+    }
+    return `jobs/${jobId}/${base}`;
   }
 
-  private async syncFileToBlob(jobId: string, filePath: string): Promise<void> {
-    if (!this.isBlobEnabled()) return;
+  private tombstoneKey(jobId: string): string {
+    this.assertValidJobId(jobId);
+    return `tombstones/${jobId}`;
+  }
+
+  private async isBlobTombstoned(jobId: string): Promise<boolean> {
+    if (!this.isBlobEnabled()) return false;
+    if (this.wipedJobs.has(jobId)) return true;
+    try {
+      const res = await get(this.tombstoneKey(jobId), {
+        access: 'private',
+        useCache: false,
+      });
+      if (res && res.statusCode === 200) {
+        this.markWiped(jobId);
+        return true;
+      }
+    } catch {
+      // treat missing/unreadable tombstone as not tombstoned
+    }
+    return false;
+  }
+
+  private async listAllBlobs(prefix: string): Promise<Array<{ url: string; pathname: string; uploadedAt?: Date }>> {
+    const all: Array<{ url: string; pathname: string; uploadedAt?: Date }> = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < 1000; page++) {
+      const listed = await list(cursor ? { prefix, cursor } : { prefix });
+      if (Array.isArray(listed.blobs)) {
+        for (const b of listed.blobs) {
+          all.push({
+            url: b.url,
+            pathname: (b as { pathname?: string }).pathname ?? b.url,
+            uploadedAt: (b as { uploadedAt?: Date }).uploadedAt,
+          });
+        }
+      }
+      const hasMore = Boolean((listed as { hasMore?: boolean }).hasMore);
+      const nextCursor = (listed as { cursor?: string }).cursor;
+      if (!hasMore || !nextCursor || nextCursor === cursor) break;
+      cursor = nextCursor;
+    }
+    return all;
+  }
+
+  private async syncFileToBlob(jobId: string, filePath: string): Promise<string> {
+    const key = this.blobKey(jobId, safeBasename(filePath));
+    if (!this.isBlobEnabled()) return key;
     const buffer = await fs.readFile(filePath);
-    await put(this.blobKey(jobId, path.basename(filePath)), buffer, {
+    await put(key, buffer, {
       access: 'private',
       addRandomSuffix: false,
       allowOverwrite: true,
     });
+    return key;
   }
 
   async syncJob(job: JobRecord, touchedPaths: string[] = []): Promise<void> {
-    if (!this.isBlobEnabled() || job.wiped) return;
-    const uniquePaths = Array.from(new Set(touchedPaths.filter(Boolean)));
-    if (uniquePaths.length > 0) {
-      await Promise.all(uniquePaths.map((filePath) => this.syncFileToBlob(job.jobId, filePath)));
+    if (!this.isBlobEnabled() || job.wiped || this.wipedJobs.has(job.jobId)) return;
+    if (await this.isBlobTombstoned(job.jobId)) {
+      job.wiped = true;
+      this.jobs.delete(job.jobId);
+      return;
     }
+
+    const uniquePaths = Array.from(new Set(touchedPaths.filter(Boolean)));
+    let uploadedKeys: string[] = [];
+    if (uniquePaths.length > 0) {
+      uploadedKeys = await Promise.all(
+        uniquePaths.map((filePath) => this.syncFileToBlob(job.jobId, filePath)),
+      );
+    }
+
+    // Re-check tombstone before committing meta.json so a concurrent wipeJob cannot be resurrected
+    if (job.wiped || this.wipedJobs.has(job.jobId) || (await this.isBlobTombstoned(job.jobId))) {
+      job.wiped = true;
+      this.jobs.delete(job.jobId);
+      if (uploadedKeys.length > 0) {
+        await del(uploadedKeys).catch(() => undefined);
+      }
+      return;
+    }
+
     await put(this.blobKey(job.jobId, 'meta.json'), JSON.stringify(job), {
       access: 'private',
       addRandomSuffix: false,
@@ -379,8 +564,14 @@ export class JobManager {
   }
 
   async ensureFileLocal(jobId: string, filePath: string): Promise<void> {
+    const jobDir = this.getJobDir(jobId);
+    const base = safeBasename(filePath);
+    const resolvedPath = path.resolve(jobDir, base);
+    if (!isPathWithinDir(resolvedPath, jobDir)) {
+      throw new HttpError(400, 'Invalid file path');
+    }
     try {
-      await fs.access(filePath);
+      await fs.access(resolvedPath);
       return;
     } catch {
       // Missing in this container's /tmp; hydrate from private Blob if enabled
@@ -388,21 +579,30 @@ export class JobManager {
     if (!this.isBlobEnabled()) {
       throw new HttpError(404, 'File not found');
     }
-    const result = await get(this.blobKey(jobId, path.basename(filePath)), {
-      access: 'private',
-      useCache: false,
-    });
+    let result: Awaited<ReturnType<typeof get>>;
+    try {
+      result = await get(this.blobKey(jobId, base), {
+        access: 'private',
+        useCache: false,
+      });
+    } catch (err) {
+      throw new HttpError(
+        503,
+        `Temporary storage error while retrieving file: ${err instanceof Error ? err.message : 'storage error'}`,
+      );
+    }
     if (!result || result.statusCode !== 200 || !result.stream) {
       throw new HttpError(404, 'File not found or expired');
     }
     const buf = Buffer.from(await new Response(result.stream).arrayBuffer());
-    await fs.mkdir(path.dirname(filePath), { recursive: true });
-    await fs.writeFile(filePath, buf);
+    await fs.mkdir(jobDir, { recursive: true });
+    await fs.writeFile(resolvedPath, buf);
   }
 
   async ensureItemFilesLocal(job: JobRecord, itemIds?: string[]): Promise<void> {
     if (!this.isBlobEnabled()) return;
-    await fs.mkdir(job.dirPath, { recursive: true });
+    const jobDir = this.getJobDir(job.jobId);
+    await fs.mkdir(jobDir, { recursive: true });
     const targets =
       itemIds && itemIds.length > 0
         ? job.items.filter((i) => itemIds.includes(i.itemId))
@@ -412,10 +612,16 @@ export class JobManager {
         (p): p is string => Boolean(p),
       ),
     );
-    await Promise.all(paths.map((p) => this.ensureFileLocal(job.jobId, p).catch(() => undefined)));
+    await Promise.all(paths.map((p) => this.ensureFileLocal(job.jobId, p)));
   }
 
   async ensureJob(jobId: string): Promise<JobRecord | undefined> {
+    if (!isValidJobId(jobId)) {
+      return undefined;
+    }
+    if (this.wipedJobs.has(jobId)) {
+      return undefined;
+    }
     if (!this.isBlobEnabled()) {
       return this.getJob(jobId);
     }
@@ -423,10 +629,20 @@ export class JobManager {
     const cached = this.jobs.get(jobId);
     if (cached?.wiped) return undefined;
 
-    const result = await get(this.blobKey(jobId, 'meta.json'), {
-      access: 'private',
-      useCache: false,
-    }).catch(() => null);
+    if (await this.isBlobTombstoned(jobId)) {
+      this.jobs.delete(jobId);
+      return undefined;
+    }
+
+    let result: Awaited<ReturnType<typeof get>>;
+    try {
+      result = await get(this.blobKey(jobId, 'meta.json'), {
+        access: 'private',
+        useCache: false,
+      });
+    } catch {
+      return undefined;
+    }
     if (!result || result.statusCode !== 200 || !result.stream) {
       this.jobs.delete(jobId);
       return undefined;
@@ -435,18 +651,18 @@ export class JobManager {
     const raw = await new Response(result.stream).text();
     const record = JSON.parse(raw) as JobRecord;
     if (!record || record.wiped || Date.now() >= record.expiresAt) {
-      void this.wipeJob(jobId);
+      void this.wipeJob(jobId).catch(() => undefined);
       return undefined;
     }
 
-    const dirPath = path.join(this.tmpJobsDir, jobId);
+    const dirPath = this.getJobDir(jobId);
     record.dirPath = dirPath;
     for (const item of record.items) {
-      if (item.originalPath) item.originalPath = path.join(dirPath, path.basename(item.originalPath));
-      if (item.proxyPath) item.proxyPath = path.join(dirPath, path.basename(item.proxyPath));
-      if (item.processedPath) item.processedPath = path.join(dirPath, path.basename(item.processedPath));
+      if (item.originalPath) item.originalPath = path.join(dirPath, safeBasename(item.originalPath));
+      if (item.proxyPath) item.proxyPath = path.join(dirPath, safeBasename(item.proxyPath));
+      if (item.processedPath) item.processedPath = path.join(dirPath, safeBasename(item.processedPath));
       if (item.processedProxyPath) {
-        item.processedProxyPath = path.join(dirPath, path.basename(item.processedProxyPath));
+        item.processedProxyPath = path.join(dirPath, safeBasename(item.processedProxyPath));
       }
     }
     await fs.mkdir(dirPath, { recursive: true });
@@ -480,6 +696,10 @@ export class JobManager {
       clearInterval(this.sweepTimer);
       this.sweepTimer = null;
     }
+    for (const timer of this.touchSyncTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.touchSyncTimers.clear();
     for (const clients of this.sseClients.values()) {
       for (const res of clients) {
         try {
@@ -515,24 +735,77 @@ export class JobManager {
   }
 
   async sweepExpiredJobs(now = Date.now()): Promise<string[]> {
-    const expiredIds: string[] = [];
+    const expiredSet = new Set<string>();
     for (const [jobId, job] of this.jobs.entries()) {
       if (now >= job.expiresAt) {
-        expiredIds.push(jobId);
+        expiredSet.add(jobId);
       }
     }
-    for (const jobId of expiredIds) {
-      await this.wipeJob(jobId);
+
+    for (const jobId of expiredSet) {
+      try {
+        await this.wipeJobDetailed(jobId);
+      } catch {
+        // continue sweeping other expired jobs
+      }
     }
-    return expiredIds;
+
+    if (this.isBlobEnabled()) {
+      try {
+        const blobs = await this.listAllBlobs('jobs/');
+        const metaKeys = new Map<string, string>();
+        const jobNewestUpload = new Map<string, number>();
+
+        for (const blob of blobs) {
+          const match = /^jobs\/(job_[a-f0-9]{8,32})\/([^/]+)$/.exec(blob.pathname);
+          if (!match) continue;
+          const [, blobJobId, filename] = match;
+          if (expiredSet.has(blobJobId)) continue;
+          const uploadedMs = blob.uploadedAt ? new Date(blob.uploadedAt).getTime() : 0;
+          const prevNewest = jobNewestUpload.get(blobJobId) ?? 0;
+          if (uploadedMs > prevNewest) jobNewestUpload.set(blobJobId, uploadedMs);
+          if (filename === 'meta.json') {
+            metaKeys.set(blobJobId, blob.pathname);
+          }
+        }
+
+        for (const [blobJobId, metaKey] of metaKeys.entries()) {
+          try {
+            const res = await get(metaKey, { access: 'private', useCache: false });
+            if (!res || res.statusCode !== 200 || !res.stream) continue;
+            const raw = await new Response(res.stream).text();
+            const record = JSON.parse(raw) as JobRecord;
+            if (!record || record.wiped || now >= record.expiresAt) {
+              expiredSet.add(blobJobId);
+              await this.wipeJobDetailed(blobJobId);
+            }
+          } catch {
+            // skip unreadable meta entry so sweep continues
+          }
+        }
+
+        // Sweep orphan blob job prefixes that have no meta.json and are older than TTL
+        for (const [blobJobId, newestMs] of jobNewestUpload.entries()) {
+          if (metaKeys.has(blobJobId) || expiredSet.has(blobJobId)) continue;
+          if (newestMs > 0 && now - newestMs >= this.ttlSeconds * 1000) {
+            expiredSet.add(blobJobId);
+            await this.wipeJobDetailed(blobJobId).catch(() => undefined);
+          }
+        }
+      } catch {
+        // tolerate list failures during periodic sweep
+      }
+    }
+
+    return Array.from(expiredSet);
   }
 
   async createJob(baseUrl = ''): Promise<PublicJobView> {
-    const jobId = `job_${crypto.randomBytes(4).toString('hex')}`;
+    const jobId = `job_${crypto.randomBytes(8).toString('hex')}`;
     const token = crypto.randomBytes(16).toString('hex');
     const createdAt = Date.now();
     const expiresAt = createdAt + this.ttlSeconds * 1000;
-    const dirPath = path.join(this.tmpJobsDir, jobId);
+    const dirPath = this.getJobDir(jobId);
 
     await fs.mkdir(dirPath, { recursive: true });
 
@@ -563,10 +836,11 @@ export class JobManager {
   }
 
   getJob(jobId: string): JobRecord | undefined {
+    if (!isValidJobId(jobId) || this.wipedJobs.has(jobId)) return undefined;
     const job = this.jobs.get(jobId);
     if (!job || job.wiped) return undefined;
     if (Date.now() >= job.expiresAt) {
-      void this.wipeJob(jobId);
+      void this.wipeJob(jobId).catch(() => undefined);
       return undefined;
     }
     return job;
@@ -579,9 +853,9 @@ export class JobManager {
   }
 
   verifyUploadToken(jobId: string, token?: string): boolean {
+    if (!isValidJobId(jobId) || !token) return false;
     const job = this.getJob(jobId);
     if (!job) return false;
-    if (!token) return true;
     const expected = Buffer.from(job.token);
     const actual = Buffer.from(token);
     if (expected.length !== actual.length) return false;
@@ -589,9 +863,20 @@ export class JobManager {
   }
 
   touchJob(jobId: string): void {
+    if (!isValidJobId(jobId) || this.wipedJobs.has(jobId)) return;
     const job = this.jobs.get(jobId);
-    if (job) {
-      job.expiresAt = Date.now() + job.ttlSeconds * 1000;
+    if (!job || job.wiped) return;
+    job.expiresAt = Date.now() + job.ttlSeconds * 1000;
+    if (this.isBlobEnabled()) {
+      this.clearTouchSyncTimer(jobId);
+      const timer = setTimeout(() => {
+        this.touchSyncTimers.delete(jobId);
+        if (!job.wiped && !this.wipedJobs.has(jobId)) {
+          void this.syncJob(job).catch(() => undefined);
+        }
+      }, TOUCH_SYNC_DEBOUNCE_MS);
+      timer.unref();
+      this.touchSyncTimers.set(jobId, timer);
     }
   }
 
@@ -604,6 +889,19 @@ export class JobManager {
       slot?: 'front' | 'back' | null;
     },
   ): Promise<JobItem> {
+    return this.addFileToJobInternal(jobId, input);
+  }
+
+  private async addFileToJobInternal(
+    jobId: string,
+    input: {
+      buffer: Buffer;
+      filename: string;
+      mimeType: string;
+      slot?: 'front' | 'back' | null;
+    },
+    preloadedPdfDoc?: PDFDocument,
+  ): Promise<JobItem> {
     const job = await this.ensureJob(jobId);
     if (!job) {
       throw new HttpError(404, 'Job not found or expired');
@@ -615,15 +913,19 @@ export class JobManager {
     const isPdf = input.mimeType === 'application/pdf' || ext === '.pdf';
     const isBmp = input.mimeType === 'image/bmp' || input.mimeType === 'image/x-ms-bmp' || ext === '.bmp';
 
-    const safeExt = isPdf ? '.pdf' : ['.jpg', '.jpeg', '.png', '.webp', '.tif', '.tiff', '.bmp'].includes(ext) ? ext : '.png';
+    const safeExt = isPdf
+      ? '.pdf'
+      : ['.jpg', '.jpeg', '.png', '.webp', '.avif', '.gif', '.tif', '.tiff', '.bmp'].includes(ext)
+        ? ext
+        : '.png';
     const originalPath = path.join(job.dirPath, `orig_${itemId}${safeExt}`);
-    if (job.wiped) {
+    if (job.wiped || this.wipedJobs.has(jobId)) {
       throw new HttpError(404, 'Job was wiped');
     }
     try {
       await fs.writeFile(originalPath, input.buffer);
     } catch {
-      if (job.wiped) throw new HttpError(404, 'Job was wiped');
+      if (job.wiped || this.wipedJobs.has(jobId)) throw new HttpError(404, 'Job was wiped');
       throw new HttpError(500, 'Failed to write uploaded file');
     }
 
@@ -636,21 +938,22 @@ export class JobManager {
     if (isPdf) {
       sourceType = 'pdf';
       try {
-        const pdfResult = await rasterizePdfUpload(input.buffer, input.filename);
+        const pdfResult = await rasterizePdfUpload(input.buffer, input.filename, preloadedPdfDoc);
         normalizedPngBuffer = pdfResult.pngBuffer;
         width = pdfResult.width;
         height = pdfResult.height;
         pageCount = pdfResult.pageCount;
       } catch (err) {
         await fs.rm(originalPath, { force: true }).catch(() => undefined);
+        if (err instanceof HttpError) throw err;
         throw new HttpError(
           400,
           `Invalid or unreadable PDF file: ${err instanceof Error ? err.message : 'decode error'}`,
         );
       }
-      // Save normalized raster copy alongside original PDF so imageProcessor works directly with sharp
+      // Remove any intermediate orig_*.png; normalized raster is written directly to src_${itemId}.png
       const rasterOrigPath = path.join(job.dirPath, `orig_${itemId}.png`);
-      await fs.writeFile(rasterOrigPath, normalizedPngBuffer);
+      await fs.rm(rasterOrigPath, { force: true }).catch(() => undefined);
     } else {
       let workingBuffer = input.buffer;
       if (isBmp) {
@@ -781,33 +1084,29 @@ export class JobManager {
       throw new HttpError(404, 'Job not found or expired');
     }
 
-    let pdfDoc: PDFDocument;
-    try {
-      pdfDoc = await PDFDocument.load(pdfBuffer, { ignoreEncryption: true });
-    } catch (err) {
-      throw new HttpError(
-        400,
-        `Invalid or unreadable PDF file: ${err instanceof Error ? err.message : 'decode error'}`,
-      );
-    }
+    const pdfDoc = await loadSupportedPdfDocument(pdfBuffer);
 
     const totalPages = Math.max(1, pdfDoc.getPages().length);
     const pagesToExtract = Math.min(20, totalPages);
 
     if (pagesToExtract === 1) {
-      const single = await this.addFileToJob(jobId, {
-        buffer: pdfBuffer,
-        filename,
-        mimeType: 'application/pdf',
-        slot,
-      });
+      const single = await this.addFileToJobInternal(
+        jobId,
+        {
+          buffer: pdfBuffer,
+          filename,
+          mimeType: 'application/pdf',
+          slot,
+        },
+        pdfDoc,
+      );
       return [single];
     }
 
     this.touchJob(jobId);
     const created: JobItem[] = [];
     for (let i = 0; i < pagesToExtract; i++) {
-      if (job.wiped) {
+      if (job.wiped || this.wipedJobs.has(jobId)) {
         throw new HttpError(404, 'Job was wiped');
       }
       const { pngBuffer, width, height } = await rasterizePdfPage(
@@ -816,7 +1115,7 @@ export class JobManager {
         pdfBuffer,
         filename,
       );
-      if (job.wiped) {
+      if (job.wiped || this.wipedJobs.has(jobId)) {
         throw new HttpError(404, 'Job was wiped');
       }
       const itemId = `itm_${crypto.randomBytes(4).toString('hex')}`;
@@ -836,13 +1135,13 @@ export class JobManager {
           .jpeg({ quality: 92 })
           .toFile(proxyPath);
       } catch (err) {
-        if (job.wiped) {
+        if (job.wiped || this.wipedJobs.has(jobId)) {
           await fs.rm(job.dirPath, { recursive: true, force: true }).catch(() => undefined);
           throw new HttpError(404, 'Job was wiped');
         }
         throw err;
       }
-      if (job.wiped) {
+      if (job.wiped || this.wipedJobs.has(jobId)) {
         await fs.rm(job.dirPath, { recursive: true, force: true }).catch(() => undefined);
         throw new HttpError(404, 'Job was wiped');
       }
@@ -875,15 +1174,51 @@ export class JobManager {
       };
 
       job.items.push(item);
-      this.emitSse(jobId, 'item-added', { jobId, item: this.toPublicItem(item) });
       created.push(item);
     }
 
     if (created.length > 0) {
       const touched = created.flatMap((i) => [i.originalPath, i.proxyPath]);
       await this.syncJob(job, touched);
+      for (const item of created) {
+        this.emitSse(jobId, 'item-added', { jobId, item: this.toPublicItem(item) });
+      }
     }
     return created;
+  }
+
+  async reorderItems(jobId: string, itemIds: string[]): Promise<PublicJobView> {
+    const job = await this.ensureJob(jobId);
+    if (!job) {
+      throw new HttpError(404, 'Job not found or expired');
+    }
+
+    const byId = new Map(job.items.map((item) => [item.itemId, item]));
+    const seen = new Set<string>();
+    const reordered: JobItem[] = [];
+
+    for (const id of itemIds) {
+      if (seen.has(id)) continue;
+      const item = byId.get(id);
+      if (item) {
+        seen.add(id);
+        reordered.push(item);
+      }
+    }
+    for (const item of job.items) {
+      if (!seen.has(item.itemId)) {
+        reordered.push(item);
+      }
+    }
+
+    job.items = reordered;
+    this.touchJob(jobId);
+    await this.syncJob(job);
+    this.emitSse(jobId, 'items-reordered', {
+      jobId,
+      itemIds: job.items.map((i) => i.itemId),
+    });
+    return this.toPublicView(job);
   }
 
   async updateItemSlot(jobId: string, itemId: string, slot: 'front' | 'back' | null): Promise<JobItem | undefined> {
@@ -913,28 +1248,52 @@ export class JobManager {
     if (idx === -1) return false;
     const [removed] = job.items.splice(idx, 1);
 
-    const paths = [
+    const trackedPaths = [
       removed.originalPath,
       removed.proxyPath,
       removed.processedPath,
       removed.processedProxyPath,
     ].filter((p): p is string => Boolean(p));
 
-    await Promise.all(paths.map((p) => fs.rm(p, { force: true }).catch(() => undefined)));
+    const pathSet = new Set<string>(trackedPaths);
+    const origPrefix = `orig_${itemId}.`;
+    try {
+      const entries = await fs.readdir(job.dirPath);
+      for (const entry of entries) {
+        if (entry.startsWith(origPrefix)) {
+          pathSet.add(path.join(job.dirPath, entry));
+        }
+      }
+    } catch {
+      // ignore if dir missing
+    }
+
+    const allPaths = Array.from(pathSet);
+    await Promise.all(allPaths.map((p) => fs.rm(p, { force: true }).catch(() => undefined)));
     if (this.isBlobEnabled()) {
-      await del(paths.map((p) => this.blobKey(jobId, path.basename(p)))).catch(() => undefined);
+      const keysToDelete = new Set(allPaths.map((p) => this.blobKey(jobId, safeBasename(p))));
+      try {
+        const origBlobs = await this.listAllBlobs(`jobs/${jobId}/${origPrefix}`);
+        for (const b of origBlobs) keysToDelete.add(b.url);
+      } catch {
+        // continue with tracked keys
+      }
+      await del(Array.from(keysToDelete)).catch(() => undefined);
       await this.syncJob(job);
     }
     this.emitSse(jobId, 'item-removed', { jobId, itemId });
     return true;
   }
 
-  async wipeJob(jobId: string): Promise<boolean> {
+  async wipeJobDetailed(jobId: string): Promise<WipeJobResult> {
+    this.assertValidJobId(jobId);
+    this.clearTouchSyncTimer(jobId);
     const job = this.jobs.get(jobId);
     if (job) {
       job.wiped = true;
     }
-    const dirPath = job?.dirPath ?? path.join(this.tmpJobsDir, jobId);
+    this.markWiped(jobId);
+    const dirPath = job?.dirPath ?? this.getJobDir(jobId);
     this.jobs.delete(jobId);
 
     this.emitSse(jobId, 'job-wiped', { jobId });
@@ -959,14 +1318,59 @@ export class JobManager {
     }
 
     await fs.rm(dirPath, { recursive: true, force: true });
+
+    let deletedBlobs = 0;
+    const warnings: string[] = [];
+
     if (this.isBlobEnabled()) {
-      const listed = await list({ prefix: `jobs/${jobId}/` }).catch(() => ({ blobs: [] }));
-      if (listed.blobs.length > 0) {
-        existed = true;
-        await del(listed.blobs.map((b) => b.url)).catch(() => undefined);
+      // Write tombstone first so concurrent syncJob calls on other containers abort immediately
+      try {
+        await put(this.tombstoneKey(jobId), JSON.stringify({ jobId, wipedAt: Date.now() }), {
+          access: 'private',
+          addRandomSuffix: false,
+          allowOverwrite: true,
+          contentType: 'application/json',
+        });
+      } catch (err) {
+        warnings.push(
+          `Failed to write wipe tombstone: ${err instanceof Error ? err.message : 'blob error'}`,
+        );
+      }
+
+      try {
+        const listed = await this.listAllBlobs(`jobs/${jobId}/`);
+        if (listed.length > 0) {
+          existed = true;
+          const urls = listed.map((b) => b.url);
+          const chunkSize = 100;
+          for (let i = 0; i < urls.length; i += chunkSize) {
+            const chunk = urls.slice(i, i + chunkSize);
+            try {
+              await del(chunk);
+              deletedBlobs += chunk.length;
+            } catch (err) {
+              warnings.push(
+                `Failed to delete ${chunk.length} blob(s): ${err instanceof Error ? err.message : 'blob error'}`,
+              );
+            }
+          }
+        }
+      } catch (err) {
+        warnings.push(
+          `Failed to list job blobs: ${err instanceof Error ? err.message : 'blob error'}`,
+        );
       }
     }
-    return existed;
+
+    return { existed, deletedBlobs, warnings };
+  }
+
+  async wipeJob(jobId: string): Promise<boolean> {
+    const result = await this.wipeJobDetailed(jobId);
+    if (result.warnings.length > 0) {
+      throw new HttpError(502, `Job wipe incomplete: ${result.warnings.join('; ')}`);
+    }
+    return result.existed;
   }
 
   registerSseClient(jobId: string, res: Response): () => void {

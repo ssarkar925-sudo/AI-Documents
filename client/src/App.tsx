@@ -1,6 +1,6 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  clearAuthSession,
+  checkAuthSession,
   createJob,
   deleteShopProfile,
   fetchHealth,
@@ -10,17 +10,17 @@ import {
   fetchShopProfiles,
   fetchShopSettings,
   fetchShopStats,
-  getApiShopPin,
   getJob,
   loadSampleFiles,
+  logoutShopSession,
   portalExportItem,
   printSilent,
   processJobItems,
   removeJobItem,
   renderSheetBlob,
+  reorderJobItems,
   saveShopProfile,
   scanWithWia,
-  setApiShopPin,
   splitJobItem,
   subscribeJobEvents,
   updateCounterPin,
@@ -41,6 +41,7 @@ import {
 import {
   BaseMode,
   CollageOptions,
+  CustomerSession,
   JobInfo,
   JobItem,
   PassportSize,
@@ -59,16 +60,23 @@ import {
 import { estimateOrderPrice } from './presets';
 import { Columns2, LayoutGrid, Lock, PanelRightClose, PanelRightOpen, Sparkles } from 'lucide-react';
 import { TopHeaderBar } from './components/TopHeaderBar';
-import { CustomerSession } from './components/CustomerQueueBar';
 import { CounterHubPane, HubTab } from './components/CounterHubPane';
 import { CollageStudioCanvas } from './components/CollageStudioCanvas';
 import { CenterLiveCanvas } from './components/CenterLiveCanvas';
 import { PortalPresetOption, RightInspector } from './components/RightInspector';
 import { BottomPrintBar } from './components/BottomPrintBar';
 import { QrUploadModal } from './components/QrUploadModal';
-import { OrdersQueueModal } from './components/OrdersQueueModal';
 import { ShopDashboardModal } from './components/ShopDashboardModal';
-import { MobileUploadPage } from './components/MobileUploadPage';
+
+const LazyMobileUploadPage = React.lazy(() =>
+  import('./components/MobileUploadPage').then((m) => ({ default: m.MobileUploadPage }))
+);
+
+const MobileRouteFallback: React.FC = () => (
+  <div className="min-h-screen bg-[#FAF9F6] text-[#57534E] flex items-center justify-center p-6 text-xs font-semibold">
+    Loading DocPrint mobile upload…
+  </div>
+);
 
 function parseMobileRoute(): {
   mode: 'none' | 'upload' | 'standee';
@@ -94,15 +102,21 @@ function parseMobileRoute(): {
 export function App() {
   const mobileRoute = useMemo(() => parseMobileRoute(), []);
   if (mobileRoute.mode === 'standee') {
-    return <MobileUploadPage mode="standee" />;
+    return (
+      <Suspense fallback={<MobileRouteFallback />}>
+        <LazyMobileUploadPage mode="standee" />
+      </Suspense>
+    );
   }
   if (mobileRoute.mode === 'upload' && mobileRoute.jobId) {
     return (
-      <MobileUploadPage
-        mode="upload"
-        jobId={mobileRoute.jobId}
-        token={mobileRoute.token}
-      />
+      <Suspense fallback={<MobileRouteFallback />}>
+        <LazyMobileUploadPage
+          mode="upload"
+          jobId={mobileRoute.jobId}
+          token={mobileRoute.token}
+        />
+      </Suspense>
     );
   }
 
@@ -126,11 +140,10 @@ const CounterWorkspace: React.FC = () => {
   const [holdBefore, setHoldBefore] = useState<boolean>(false);
   const [showHandles, setShowHandles] = useState<boolean>(false);
   const [qrModalOpen, setQrModalOpen] = useState<boolean>(false);
-  const [ordersModalOpen, setOrdersModalOpen] = useState<boolean>(false);
   const [shopModalOpen, setShopModalOpen] = useState<boolean>(false);
+  const localItemOrderRef = useRef<Map<string, string[]>>(new Map());
   const [orders, setOrders] = useState<PrintOrder[]>([]);
   const [ordersLoading, setOrdersLoading] = useState<boolean>(false);
-  const [ordersError, setOrdersError] = useState<string | null>(null);
   const ordersInitializedRef = useRef<boolean>(false);
   const knownReadyOrderIdsRef = useRef<Set<string>>(new Set());
   const [autoDetectMode, setAutoDetectMode] = useState<boolean>(true);
@@ -353,7 +366,6 @@ const CounterWorkspace: React.FC = () => {
       if (!opts?.silent) {
         setOrdersLoading(true);
       }
-      setOrdersError(null);
       try {
         const list = await fetchShopOrders();
         const readyIds = new Set(
@@ -378,7 +390,7 @@ const CounterWorkspace: React.FC = () => {
         setOrders(list);
       } catch (err) {
         if (!opts?.silent) {
-          setOrdersError(
+          showToast(
             err instanceof Error ? err.message : 'Failed to load incoming orders'
           );
         }
@@ -414,18 +426,16 @@ const CounterWorkspace: React.FC = () => {
         }
         if (health.pinRequired) {
           setPinRequired(true);
-          const storedPin = getApiShopPin();
-          if (storedPin) {
-            const ok = await verifyShopPin(storedPin).catch(() => false);
-            if (cancelled) return;
-            if (ok) {
-              setApiShopPin('');
-              setPinUnlocked(true);
-              initNewJob();
-              refreshShopData();
-              return;
-            }
-            setApiShopPin('');
+          const session = await checkAuthSession().catch(() => null);
+          if (cancelled) return;
+          if (session?.pinSource) {
+            setPinSource(session.pinSource);
+          }
+          if (session?.authenticated || session?.pinRequired === false) {
+            setPinUnlocked(true);
+            initNewJob();
+            refreshShopData();
+            return;
           }
           setPinUnlocked(false);
           return;
@@ -459,7 +469,6 @@ const CounterWorkspace: React.FC = () => {
           setPinError('Invalid counter PIN. Try again.');
           return;
         }
-        setApiShopPin('');
         setPinUnlocked(true);
         setPinInput('');
         initNewJob();
@@ -964,7 +973,30 @@ const CounterWorkspace: React.FC = () => {
           }
         }
 
-        updateJobForTarget(jobId, () => ({ ...latest, items: mergedItems }));
+        // Preserve any local drag-and-drop collage order across 3.5s poll merges
+        const localOrder = localItemOrderRef.current.get(jobId);
+        let orderedItems = mergedItems;
+        if (localOrder && localOrder.length > 0) {
+          const byId = new Map(mergedItems.map((it) => [it.itemId, it]));
+          const reordered: JobItem[] = [];
+          for (const id of localOrder) {
+            const found = byId.get(id);
+            if (found) {
+              reordered.push(found);
+              byId.delete(id);
+            }
+          }
+          for (const remaining of byId.values()) {
+            reordered.push(remaining);
+          }
+          orderedItems = reordered;
+          localItemOrderRef.current.set(
+            jobId,
+            reordered.map((it) => it.itemId)
+          );
+        }
+
+        updateJobForTarget(jobId, () => ({ ...latest, items: orderedItems }));
 
         if (newlyArrivedIds.length > 0) {
           await runProcessRef.current(newlyArrivedIds, tabPreset, autoRecipe, {
@@ -1134,6 +1166,10 @@ const CounterWorkspace: React.FC = () => {
     .map((i) => `${i.itemId}:${i.slot ?? ''}`)
     .join(',');
 
+  const itemOrderSignature = (job?.items ?? [])
+    .map((i) => i.itemId)
+    .join(',');
+
   // Auto-refresh Sheet Print Preview cleanly once per change (debounced + abort-safe)
   useEffect(() => {
     if (viewMode !== 'sheet') return;
@@ -1150,6 +1186,7 @@ const CounterWorkspace: React.FC = () => {
     sheet.copies,
     sheet.passportSize,
     sheet.pageLayout,
+    sheet.pack2UpPerSheet,
     sheet.marginMm,
     sheet.bleedMm,
     sheet.cutMarks,
@@ -1160,9 +1197,11 @@ const CounterWorkspace: React.FC = () => {
     sheet.collage?.gapMm,
     sheet.collage?.bgColor,
     sheet.collage?.fitMode,
+    activeProfileId,
     job?.items.length,
     activeItem?.itemId,
     activeItem?.processedProxyUrl,
+    itemOrderSignature,
     slotSignature,
   ]);
 
@@ -1866,7 +1905,7 @@ const CounterWorkspace: React.FC = () => {
   );
 
   const handleLockCounter = useCallback(() => {
-    clearAuthSession();
+    void logoutShopSession();
     setShopModalOpen(false);
     setPinUnlocked(false);
     setPinError(null);
@@ -2010,14 +2049,17 @@ const CounterWorkspace: React.FC = () => {
 
   const handleRemoveItem = useCallback((itemId: string) => {
     const currentJob = jobRef.current;
-    setJob((prev) => {
-      if (!prev) return prev;
-      const nextItems = prev.items.filter((i) => i.itemId !== itemId);
-      setActiveItemId((curr) => (curr === itemId ? nextItems[0]?.itemId ?? null : curr));
-      return { ...prev, items: nextItems };
-    });
+    autoProcessedIdsRef.current.delete(itemId);
+    autoAdaptedItemIdsRef.current.delete(itemId);
     if (currentJob) {
+      const nextItems = currentJob.items.filter((i) => i.itemId !== itemId);
+      const nextOrder = nextItems.map((i) => i.itemId);
+      localItemOrderRef.current.set(currentJob.jobId, nextOrder);
+      setJob({ ...currentJob, items: nextItems });
+      setActiveItemId((curr) => (curr === itemId ? nextItems[0]?.itemId ?? null : curr));
       removeJobItem(currentJob.jobId, itemId).catch(() => undefined);
+    } else {
+      setJob((prev) => (prev ? { ...prev, items: prev.items.filter((i) => i.itemId !== itemId) } : prev));
     }
   }, []);
 
@@ -2212,8 +2254,12 @@ const CounterWorkspace: React.FC = () => {
       setShowHandles(false);
       setHoldBefore(false);
       setSplitCompare(false);
-      setViewMode('sheet');
-      setOrdersModalOpen(false);
+      if (nextPreset === 'collage') {
+        setCollageStudioOpen(true);
+      } else {
+        setCollageStudioOpen(false);
+        setViewMode('sheet');
+      }
       showToast(`Opened order ${order.tokenLabel} (${loaded.items.length} file(s))`);
     },
     [sheet.passportSize, showToast]
@@ -2263,6 +2309,7 @@ const CounterWorkspace: React.FC = () => {
     );
     try {
       if (currentJob?.jobId) {
+        localItemOrderRef.current.delete(currentJob.jobId);
         await wipeJob(currentJob.jobId);
       }
       await initNewJob(targetTabId);
@@ -2277,7 +2324,7 @@ const CounterWorkspace: React.FC = () => {
   // Keyboard Shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (shopModalOpen || qrModalOpen || ordersModalOpen || (pinRequired && !pinUnlocked)) return;
+      if (shopModalOpen || qrModalOpen || (pinRequired && !pinUnlocked)) return;
 
       const target = e.target as HTMLElement | null;
       const isTextInput =
@@ -2285,6 +2332,9 @@ const CounterWorkspace: React.FC = () => {
         (target.tagName === 'TEXTAREA' ||
           target.tagName === 'SELECT' ||
           (target.tagName === 'INPUT' && (target as HTMLInputElement).type !== 'range'));
+      const isInteractiveElement =
+        target &&
+        Boolean(target.closest('button, a, [role="button"], input, select, textarea'));
 
       // Global Ctrl shortcuts always active
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'w') {
@@ -2304,7 +2354,7 @@ const CounterWorkspace: React.FC = () => {
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'p') {
         e.preventDefault();
-        handlePrintNow();
+        if (!printing) handlePrintNow();
         return;
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
@@ -2316,6 +2366,7 @@ const CounterWorkspace: React.FC = () => {
       if (isTextInput || e.ctrlKey || e.metaKey || e.altKey) return;
 
       if (e.code === 'Space') {
+        if (isInteractiveElement || collageStudioOpen) return;
         e.preventDefault();
         if (!e.repeat) setHoldBefore(true);
         return;
@@ -2325,16 +2376,16 @@ const CounterWorkspace: React.FC = () => {
       if (key === 'q') {
         e.preventDefault();
         setQrModalOpen((v) => !v);
-      } else if (key === 'p') {
+      } else if (key === 'p' && !collageStudioOpen) {
         e.preventDefault();
         setViewMode((v) => (v === 'edit' ? 'sheet' : 'edit'));
-      } else if (key === 'a') {
+      } else if (key === 'a' && !collageStudioOpen) {
         e.preventDefault();
         handleRunAutoProcess();
-      } else if (key === 'c') {
+      } else if (key === 'c' && !collageStudioOpen) {
         e.preventDefault();
         setShowHandles((v) => !v);
-      } else if (key === 'r') {
+      } else if (key === 'r' && !collageStudioOpen) {
         e.preventDefault();
         if (activeItem) {
           const delta = e.shiftKey ? 270 : 90;
@@ -2344,18 +2395,25 @@ const CounterWorkspace: React.FC = () => {
           );
         }
       } else if (key === '1') {
+        setCollageStudioOpen(false);
         handleSelectPreset('doc-clean-a4');
       } else if (key === '2') {
+        setCollageStudioOpen(false);
         handleSelectPreset('doc-color-a4');
       } else if (key === '3') {
+        setCollageStudioOpen(false);
         handleSelectPreset('id-fb-a4');
       } else if (key === '4') {
+        setCollageStudioOpen(false);
         handleSelectPreset('passport-8up-4x6');
       } else if (key === '5') {
+        setCollageStudioOpen(false);
         handleSelectPreset('photo-4x6');
       } else if (key === '6') {
+        setCollageStudioOpen(false);
         handleSelectPreset('aadhaar-pan-a4');
       } else if (key === '7') {
+        setCollageStudioOpen(false);
         handleSelectPreset('passport-bg-4x6');
       }
     };
@@ -2380,6 +2438,7 @@ const CounterWorkspace: React.FC = () => {
     };
   }, [
     activeItem,
+    collageStudioOpen,
     handleEndAndWipe,
     handleExport,
     handlePrintNow,
@@ -2389,28 +2448,32 @@ const CounterWorkspace: React.FC = () => {
     handleUpdateRecipe,
     pinRequired,
     pinUnlocked,
-    ordersModalOpen,
+    printing,
     qrModalOpen,
     shopModalOpen,
   ]);
 
   const handleSwapItems = useCallback((indexA: number, indexB: number) => {
-    setJob((prev) => {
-      if (!prev) return prev;
-      if (
-        indexA < 0 ||
-        indexB < 0 ||
-        indexA >= prev.items.length ||
-        indexB >= prev.items.length ||
-        indexA === indexB
-      ) {
-        return prev;
-      }
-      const next = [...prev.items];
-      const temp = next[indexA];
-      next[indexA] = next[indexB];
-      next[indexB] = temp;
-      return { ...prev, items: next };
+    const currentJob = jobRef.current;
+    if (!currentJob) return;
+    if (
+      indexA < 0 ||
+      indexB < 0 ||
+      indexA >= currentJob.items.length ||
+      indexB >= currentJob.items.length ||
+      indexA === indexB
+    ) {
+      return;
+    }
+    const next = [...currentJob.items];
+    const temp = next[indexA];
+    next[indexA] = next[indexB];
+    next[indexB] = temp;
+    const nextIds = next.map((it) => it.itemId);
+    localItemOrderRef.current.set(currentJob.jobId, nextIds);
+    setJob({ ...currentJob, items: next });
+    reorderJobItems(currentJob.jobId, nextIds).catch(() => {
+      // Keep local order in tab memory even if server persistence is temporarily offline
     });
   }, []);
 
@@ -2479,14 +2542,7 @@ const CounterWorkspace: React.FC = () => {
           ordersLoading={ordersLoading}
           currency={shopPricing.currency}
           onRefreshOrders={() => refreshOrders()}
-          onOpenOrder={(order) => {
-            handleOpenOrder(order);
-            if (order.preset === 'collage') {
-              setCollageStudioOpen(true);
-            } else {
-              setCollageStudioOpen(false);
-            }
-          }}
+          onOpenOrder={handleOpenOrder}
           onMarkOrderPrinted={handleMarkOrderPrinted}
           onWipeOrder={handleWipeOrder}
           items={job?.items ?? []}
@@ -2686,7 +2742,6 @@ const CounterWorkspace: React.FC = () => {
                 sheetPreviewLoading={sheetPreviewLoading}
                 sheetPreviewError={sheetPreviewError}
                 aiStatusText={aiStatusText}
-                onChangeViewMode={setViewMode}
                 onToggleHandles={() => setShowHandles((v) => !v)}
                 onExitSplitCompare={() => setSplitCompare(false)}
                 onRefreshSheetPreview={fetchSheetPreview}
@@ -2755,21 +2810,6 @@ const CounterWorkspace: React.FC = () => {
       {/* QR Upload Modal */}
       {qrModalOpen && job && (
         <QrUploadModal job={job} onClose={() => setQrModalOpen(false)} />
-      )}
-
-      {/* Customer Orders Queue Modal */}
-      {ordersModalOpen && (
-        <OrdersQueueModal
-          orders={orders}
-          loading={ordersLoading}
-          error={ordersError}
-          currency={shopPricing.currency}
-          onRefresh={() => refreshOrders()}
-          onOpenOrder={handleOpenOrder}
-          onMarkPrinted={handleMarkOrderPrinted}
-          onWipeOrder={handleWipeOrder}
-          onClose={() => setOrdersModalOpen(false)}
-        />
       )}
 
       {/* Shop Counter Dashboard & Printer Profiles Modal */}
@@ -2849,7 +2889,11 @@ const CounterWorkspace: React.FC = () => {
 
       {/* Editorial Toast */}
       {toast && (
-        <div className="fixed bottom-20 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full bg-[#18181B] text-[#FAF9F6] shadow-lg text-xs font-semibold">
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-20 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full bg-[#18181B] text-[#FAF9F6] shadow-lg text-xs font-semibold"
+        >
           {toast}
         </div>
       )}

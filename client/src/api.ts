@@ -43,9 +43,7 @@ function apiMediaUrl(path: string, jobId?: string): string {
   if (jobToken && !/[?&]token=/.test(resolved)) {
     return `${resolved}${resolved.includes('?') ? '&' : '?'}token=${encodeURIComponent(jobToken)}`;
   }
-  const pin = API_BASE ? getApiShopPin() : '';
-  if (!pin || /[?&]pin=/.test(resolved)) return resolved;
-  return `${resolved}${resolved.includes('?') ? '&' : '?'}pin=${encodeURIComponent(pin)}`;
+  return resolved;
 }
 
 export function registerJobToken(jobId: string, jobToken?: string): void {
@@ -86,9 +84,6 @@ export function setApiShopPin(pin: string): void {
 function apiFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
   const target = typeof input === 'string' ? apiUrl(input) : input;
   const pin = getApiShopPin();
-  if (!activeSessionToken && !pin) {
-    return fetch(target, init);
-  }
   const headers = new Headers(init.headers ?? {});
   if (activeSessionToken && !headers.has('x-shop-session')) {
     headers.set('x-shop-session', activeSessionToken);
@@ -96,7 +91,7 @@ function apiFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Res
   if (pin && !headers.has('x-shop-pin')) {
     headers.set('x-shop-pin', pin);
   }
-  return fetch(target, { ...init, headers });
+  return fetch(target, { ...init, headers, credentials: 'include' });
 }
 
 function jobAuthFetch(
@@ -113,7 +108,7 @@ function jobAuthFetch(
     : `${path}${sep}token=${encodeURIComponent(token)}`;
   const headers = new Headers(init.headers ?? {});
   headers.set('x-job-token', token);
-  return fetch(apiUrl(withToken), { ...init, headers });
+  return fetch(apiUrl(withToken), { ...init, headers, credentials: 'include' });
 }
 
 export function normalizeItem(jobId: string, raw: Record<string, unknown>): JobItem {
@@ -180,16 +175,48 @@ export function normalizeItem(jobId: string, raw: Record<string, unknown>): JobI
 }
 
 export async function fetchHealth(): Promise<HealthStatus> {
-  const res = await fetch(apiUrl('/api/health'));
+  const res = await fetch(apiUrl('/api/health'), { credentials: 'include' });
   if (!res.ok) {
     throw new Error(`Health check failed (${res.status})`);
   }
   return res.json();
 }
 
+export async function checkAuthSession(): Promise<{
+  authenticated: boolean;
+  pinRequired: boolean;
+  pinSource: 'env' | 'ui' | 'none';
+}> {
+  const res = await apiFetch('/api/auth/session');
+  if (!res.ok) {
+    return { authenticated: false, pinRequired: true, pinSource: 'none' };
+  }
+  const data = await res.json().catch(() => ({}));
+  return {
+    authenticated: Boolean(data.authenticated),
+    pinRequired: Boolean(data.pinRequired),
+    pinSource:
+      data.pinSource === 'env' || data.pinSource === 'ui' ? data.pinSource : 'none',
+  };
+}
+
+export async function logoutShopSession(): Promise<void> {
+  try {
+    await fetch(apiUrl('/api/auth/logout'), {
+      method: 'POST',
+      credentials: 'include',
+    });
+  } catch {
+    // Still clear client state even if network is offline
+  } finally {
+    clearAuthSession();
+  }
+}
+
 export async function verifyShopPin(pin: string): Promise<boolean> {
   const res = await fetch(apiUrl('/api/auth/verify-pin'), {
     method: 'POST',
+    credentials: 'include',
     headers: { 'Content-Type': 'application/json', 'x-shop-pin': pin },
     body: JSON.stringify({ pin }),
   });
@@ -273,44 +300,146 @@ export async function wipeJob(jobId: string): Promise<void> {
   }
 }
 
+const MAX_UPLOAD_BYTES = 3.5 * 1024 * 1024;
+const SERVERLESS_LIMIT_BYTES = 4.5 * 1024 * 1024;
+
+function isHeicFile(file: File): boolean {
+  const type = (file.type || '').toLowerCase();
+  return (
+    type === 'image/heic' ||
+    type === 'image/heif' ||
+    /\.(heic|heif)$/i.test(file.name)
+  );
+}
+
+function isPdfFile(file: File): boolean {
+  return (
+    (file.type || '').toLowerCase() === 'application/pdf' ||
+    /\.pdf$/i.test(file.name)
+  );
+}
+
+async function encodeBitmapToJpeg(
+  bitmap: ImageBitmap,
+  maxDim: number,
+  quality: number
+): Promise<Blob | null> {
+  const scale = Math.min(1, maxDim / Math.max(bitmap.width, bitmap.height));
+  const width = Math.max(1, Math.round(bitmap.width * scale));
+  const height = Math.max(1, Math.round(bitmap.height * scale));
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, width, height);
+  ctx.drawImage(bitmap, 0, 0, width, height);
+  return new Promise<Blob | null>((resolve) =>
+    canvas.toBlob(resolve, 'image/jpeg', quality)
+  );
+}
+
 async function shrinkOversizedImageForUpload(file: File): Promise<File> {
-  const MAX_BYTES = 3.5 * 1024 * 1024;
+  if (isPdfFile(file) && file.size > SERVERLESS_LIMIT_BYTES) {
+    throw new Error(
+      `"${file.name}" is ${(file.size / (1024 * 1024)).toFixed(1)} MB — exceeds the 4.5 MB PDF upload limit. Please compress the PDF or split pages.`
+    );
+  }
+
+  const isImage =
+    file.type.startsWith('image/') ||
+    /\.(jpe?g|png|webp|bmp|gif|avif|heic|heif)$/i.test(file.name);
+
+  if (file.size <= MAX_UPLOAD_BYTES && !isHeicFile(file)) {
+    return file;
+  }
+
   if (
-    file.size <= MAX_BYTES ||
-    !file.type.startsWith('image/') ||
+    !isImage ||
     typeof document === 'undefined' ||
     typeof createImageBitmap === 'undefined'
   ) {
-    return file;
-  }
-  try {
-    const bitmap = await createImageBitmap(file);
-    const maxDim = 3200;
-    const scale = Math.min(1, maxDim / Math.max(bitmap.width, bitmap.height));
-    const width = Math.max(1, Math.round(bitmap.width * scale));
-    const height = Math.max(1, Math.round(bitmap.height * scale));
-    const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) {
-      bitmap.close();
-      return file;
+    if (isHeicFile(file)) {
+      throw new Error(
+        `"${file.name}" is a HEIC/HEIF photo. This browser cannot convert HEIC — please save or share it as JPEG.`
+      );
     }
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, width, height);
-    ctx.drawImage(bitmap, 0, 0, width, height);
-    bitmap.close();
-
-    const blob = await new Promise<Blob | null>((resolve) =>
-      canvas.toBlob(resolve, 'image/jpeg', 0.9),
-    );
-    if (!blob || blob.size >= file.size) return file;
-    const baseName = file.name.replace(/\.[^.]+$/, '') || 'upload';
-    return new File([blob], `${baseName}.jpg`, { type: 'image/jpeg' });
-  } catch {
     return file;
   }
+
+  let bitmap: ImageBitmap;
+  try {
+    bitmap = await createImageBitmap(file);
+  } catch {
+    if (isHeicFile(file)) {
+      throw new Error(
+        `"${file.name}" (HEIC/HEIF) is not supported by this browser. Please switch your camera format to JPEG or export as JPG.`
+      );
+    }
+    if (file.size > SERVERLESS_LIMIT_BYTES) {
+      throw new Error(
+        `"${file.name}" (${(file.size / (1024 * 1024)).toFixed(1)} MB) could not be resized in this browser. Please upload a JPEG under 4.5 MB.`
+      );
+    }
+    return file;
+  }
+
+  const attempts: Array<{ maxDim: number; quality: number }> = [
+    { maxDim: 3200, quality: 0.88 },
+    { maxDim: 2600, quality: 0.78 },
+    { maxDim: 2100, quality: 0.78 },
+    { maxDim: 1600, quality: 0.65 },
+  ];
+
+  let bestBlob: Blob | null = null;
+  try {
+    for (const attempt of attempts) {
+      const blob = await encodeBitmapToJpeg(bitmap, attempt.maxDim, attempt.quality);
+      if (!blob) continue;
+      if (!bestBlob || blob.size < bestBlob.size) {
+        bestBlob = blob;
+      }
+      if (blob.size < MAX_UPLOAD_BYTES) {
+        break;
+      }
+    }
+  } finally {
+    bitmap.close();
+  }
+
+  if (!bestBlob) {
+    if (isHeicFile(file)) {
+      throw new Error(
+        `"${file.name}" (HEIC/HEIF) could not be converted. Please upload a JPEG.`
+      );
+    }
+    return file;
+  }
+
+  if (bestBlob.size >= SERVERLESS_LIMIT_BYTES) {
+    throw new Error(
+      `"${file.name}" is still too large (${(bestBlob.size / (1024 * 1024)).toFixed(1)} MB) after compression. Try a smaller photo.`
+    );
+  }
+
+  if (bestBlob.size >= file.size && !isHeicFile(file)) {
+    return file;
+  }
+
+  const baseName = file.name.replace(/\.[^.]+$/, '') || 'upload';
+  return new File([bestBlob], `${baseName}.jpg`, { type: 'image/jpeg' });
+}
+
+function parseUploadedItems(jobId: string, data: Record<string, unknown>): JobItem[] {
+  const rawItems: Record<string, unknown>[] = Array.isArray(data.items)
+    ? data.items
+    : Array.isArray(data.uploaded)
+      ? data.uploaded
+      : data.item
+        ? [data.item as Record<string, unknown>]
+        : [];
+  return rawItems.map((it) => normalizeItem(jobId, it));
 }
 
 export async function uploadFiles(
@@ -318,40 +447,75 @@ export async function uploadFiles(
   files: File[],
   options?: { slot?: SlotType; token?: string }
 ): Promise<JobItem[]> {
-  const form = new FormData();
-  for (const f of files) {
-    const prepared = await shrinkOversizedImageForUpload(f);
-    form.append('files', prepared);
-  }
-  if (options?.slot) {
-    form.append('slot', options.slot);
-  }
+  const collected: JobItem[] = [];
   const qs = new URLSearchParams();
   if (options?.token) qs.set('token', options.token);
   if (options?.slot) qs.set('slot', options.slot);
   const query = qs.toString() ? `?${qs.toString()}` : '';
-
   const targetUrl = `/api/jobs/${encodeURIComponent(jobId)}/upload${query}`;
-  const res = options?.token
-    ? await fetch(apiUrl(targetUrl), { method: 'POST', body: form })
-    : await apiFetch(targetUrl, { method: 'POST', body: form });
-  if (!res.ok) {
-    const errText = await res.text().catch(() => '');
-    throw new Error(
-      res.status === 413
-        ? 'File exceeds 4.5 MB serverless upload limit; try a smaller JPEG or compressed PDF.'
-        : errText || `Upload failed (${res.status})`,
-    );
+
+  // Upload sequentially (1 file per POST) to stay safely under Vercel's 4.5 MB body limit
+  for (const rawFile of files) {
+    const prepared = await shrinkOversizedImageForUpload(rawFile);
+    const form = new FormData();
+    form.append('files', prepared);
+    if (options?.slot) {
+      form.append('slot', options.slot);
+    }
+
+    const headers = new Headers();
+    if (options?.token) {
+      headers.set('x-job-token', options.token);
+    }
+    const res = options?.token
+      ? await fetch(apiUrl(targetUrl), {
+          method: 'POST',
+          headers,
+          body: form,
+          credentials: 'include',
+        })
+      : await apiFetch(targetUrl, { method: 'POST', body: form });
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      throw new Error(
+        res.status === 413
+          ? `"${rawFile.name}" exceeds the 4.5 MB upload limit; try a smaller JPEG or compressed PDF.`
+          : errText || `Upload failed for "${rawFile.name}" (${res.status})`,
+      );
+    }
+    const data = (await res.json()) as Record<string, unknown>;
+    collected.push(...parseUploadedItems(jobId, data));
   }
-  const data = await res.json();
-  const rawItems: Record<string, unknown>[] = Array.isArray(data.items)
-    ? data.items
-    : Array.isArray(data.uploaded)
-      ? data.uploaded
-      : data.item
-        ? [data.item]
-        : [];
-  return rawItems.map((it) => normalizeItem(jobId, it));
+
+  return collected;
+}
+
+async function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Failed to encode clipboard image'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function shrinkDataUrlIfNeeded(dataUrl: string, filename: string): Promise<{ dataUrl: string; filename: string }> {
+  if (
+    dataUrl.length <= 2.8 * 1024 * 1024 ||
+    typeof document === 'undefined' ||
+    typeof createImageBitmap === 'undefined'
+  ) {
+    return { dataUrl, filename };
+  }
+  const resp = await fetch(dataUrl);
+  const blob = await resp.blob();
+  const tempFile = new File([blob], filename || 'clipboard.png', {
+    type: blob.type || 'image/png',
+  });
+  const resized = await shrinkOversizedImageForUpload(tempFile);
+  const nextUrl = await blobToDataUrl(resized);
+  return { dataUrl: nextUrl, filename: resized.name };
 }
 
 export async function uploadDataUrl(
@@ -360,31 +524,41 @@ export async function uploadDataUrl(
   filename: string,
   options?: { slot?: SlotType; token?: string }
 ): Promise<JobItem[]> {
+  const prepared = await shrinkDataUrlIfNeeded(dataUrl, filename);
   const qs = options?.token ? `?token=${encodeURIComponent(options.token)}` : '';
   const targetUrl = `/api/jobs/${encodeURIComponent(jobId)}/upload${qs}`;
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (options?.token) headers['x-job-token'] = options.token;
+
   const res = options?.token
     ? await fetch(apiUrl(targetUrl), {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ dataUrl, filename, slot: options?.slot }),
+        credentials: 'include',
+        headers,
+        body: JSON.stringify({
+          dataUrl: prepared.dataUrl,
+          filename: prepared.filename,
+          slot: options?.slot,
+        }),
       })
     : await apiFetch(targetUrl, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ dataUrl, filename, slot: options?.slot }),
+        headers,
+        body: JSON.stringify({
+          dataUrl: prepared.dataUrl,
+          filename: prepared.filename,
+          slot: options?.slot,
+        }),
       });
   if (!res.ok) {
-    throw new Error(`Clipboard upload failed (${res.status})`);
+    throw new Error(
+      res.status === 413
+        ? 'Clipboard image exceeds the 4.5 MB upload limit. Try saving as JPEG first.'
+        : `Clipboard upload failed (${res.status})`
+    );
   }
-  const data = await res.json();
-  const rawItems: Record<string, unknown>[] = Array.isArray(data.items)
-    ? data.items
-    : Array.isArray(data.uploaded)
-      ? data.uploaded
-      : data.item
-        ? [data.item]
-        : [];
-  return rawItems.map((it) => normalizeItem(jobId, it));
+  const data = (await res.json()) as Record<string, unknown>;
+  return parseUploadedItems(jobId, data);
 }
 
 export async function processJobItems(
@@ -411,6 +585,25 @@ export async function processJobItems(
     throw new Error(errText || `Cloud AI processing failed (${res.status})`);
   }
   return res.json();
+}
+
+export async function reorderJobItems(
+  jobId: string,
+  itemIds: string[],
+  token?: string
+): Promise<void> {
+  const res = await jobAuthFetch(
+    `/api/jobs/${encodeURIComponent(jobId)}/order`,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ itemIds }),
+    },
+    token
+  );
+  if (!res.ok) {
+    throw new Error(`Failed to save item order (${res.status})`);
+  }
 }
 
 export async function updateItemSlot(
@@ -521,13 +714,10 @@ export function subscribeJobEvents(
     return () => {};
   }
   const jobToken = token || activeJobTokens.get(jobId);
-  const pin = getApiShopPin();
-  const qs = jobToken
-    ? `?token=${encodeURIComponent(jobToken)}`
-    : pin
-      ? `?pin=${encodeURIComponent(pin)}`
-      : '';
-  const es = new EventSource(apiUrl(`/api/jobs/${encodeURIComponent(jobId)}/events${qs}`));
+  const qs = jobToken ? `?token=${encodeURIComponent(jobToken)}` : '';
+  const es = new EventSource(apiUrl(`/api/jobs/${encodeURIComponent(jobId)}/events${qs}`), {
+    withCredentials: true,
+  });
   const handler = () => {
     onUploadEvent();
   };
@@ -893,12 +1083,6 @@ export async function updateShopOrderStatus(
     throw new Error(String(data.error || `Failed to update order (${res.status})`));
   }
   return data.order ?? data;
-}
-
-export function getStandeePdfUrl(baseUrl?: string): string {
-  const origin = baseUrl || (typeof window !== 'undefined' ? window.location.origin : '');
-  const qs = origin ? `?baseUrl=${encodeURIComponent(origin)}` : '';
-  return apiUrl(`/api/shop/standee.pdf${qs}`);
 }
 
 export async function fetchStandeeBlob(baseUrl?: string): Promise<Blob> {

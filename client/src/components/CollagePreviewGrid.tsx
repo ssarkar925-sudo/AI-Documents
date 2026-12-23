@@ -230,7 +230,7 @@ export const CollagePreviewGrid: React.FC<CollagePreviewGridProps> = ({
                       isSelected
                         ? 'border-[#18181B] ring-2 ring-[#18181B] scale-[0.98]'
                         : interactive
-                          ? 'border-[#D6D1C7] hover:border-[#60A5FA] cursor-pointer'
+                          ? 'border-[#D6D1C7] hover:border-[#18181B] cursor-pointer'
                           : 'border-[#E5E1D8] cursor-default'
                     }`}
                   >

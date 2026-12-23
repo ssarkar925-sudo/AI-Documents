@@ -361,7 +361,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                     [
                       { value: '#FFFFFF', label: 'White' },
                       { value: '#FDF8F0', label: 'Cream' },
-                      { value: '#F1F5F9', label: 'Light Gray' },
+                      { value: '#F1F5F9', label: 'Stone' },
                     ] as Array<{ value: CollageOptions['bgColor']; label: string }>
                   ).map((bg) => {
                     const active = collage.bgColor === bg.value;

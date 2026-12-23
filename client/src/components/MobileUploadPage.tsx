@@ -205,7 +205,7 @@ const COPY_OPTIONS = [1, 2, 4, 6, 8] as const;
 const BG_SWATCHES: Array<{ value: CollageOptions['bgColor']; label: string }> = [
   { value: '#FFFFFF', label: 'White' },
   { value: '#FDF8F0', label: 'Cream' },
-  { value: '#F1F5F9', label: 'Gray' },
+  { value: '#F1F5F9', label: 'Stone' },
 ];
 
 const GAP_OPTIONS = [0, 2, 3, 5, 8] as const;
@@ -1163,7 +1163,7 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                     type="button"
                     disabled={!canGoNext || uploading}
                     onClick={() => setStep(2)}
-                    className="w-full py-3.5 px-4 rounded-xl bg-[#18181B] hover:bg-[#1E293B] text-white text-sm font-bold flex items-center justify-center gap-2 shadow-sm disabled:opacity-40"
+                    className="w-full py-3.5 px-4 rounded-xl bg-[#18181B] hover:bg-[#27272A] text-white text-sm font-bold flex items-center justify-center gap-2 shadow-sm disabled:opacity-40"
                   >
                     <span>Next: Edit</span>
                     <ArrowRight className="w-4 h-4" />
@@ -1328,7 +1328,7 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                       type="button"
                       disabled={!canGoNext}
                       onClick={() => setStep(3)}
-                      className="flex-1 py-3 px-4 rounded-xl bg-[#18181B] hover:bg-[#1E293B] text-white text-sm font-bold flex items-center justify-center gap-2 shadow-sm disabled:opacity-40"
+                      className="flex-1 py-3 px-4 rounded-xl bg-[#18181B] hover:bg-[#27272A] text-white text-sm font-bold flex items-center justify-center gap-2 shadow-sm disabled:opacity-40"
                     >
                       <span>Next: Layout & Collage</span>
                       <ArrowRight className="w-4 h-4" />
@@ -1652,7 +1652,7 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                     <button
                       type="button"
                       onClick={() => setStep(4)}
-                      className="flex-1 py-3 px-4 rounded-xl bg-[#18181B] hover:bg-[#1E293B] text-white text-sm font-bold flex items-center justify-center gap-2 shadow-sm"
+                      className="flex-1 py-3 px-4 rounded-xl bg-[#18181B] hover:bg-[#27272A] text-white text-sm font-bold flex items-center justify-center gap-2 shadow-sm"
                     >
                       <span>Review & Price</span>
                       <ArrowRight className="w-4 h-4" />

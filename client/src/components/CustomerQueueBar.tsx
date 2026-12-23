@@ -35,7 +35,7 @@ export const CustomerQueueBar: React.FC<CustomerQueueBarProps> = ({
   return (
     <nav
       aria-label="Customer Queue Tabs"
-      className="h-8 shrink-0 bg-[#F8FAFC] border-b border-[#E2E8F0] px-2.5 flex items-center gap-1 overflow-x-auto"
+      className="h-9 shrink-0 bg-[#EEF2F6] border-b border-[#DCE3EC] px-3 pt-1 flex items-end gap-1.5 overflow-x-auto"
     >
       {tabs.map((tab) => {
         const isActive = tab.id === activeTabId;
@@ -45,10 +45,10 @@ export const CustomerQueueBar: React.FC<CustomerQueueBarProps> = ({
           <div
             key={tab.id}
             onClick={() => onSelectTab(tab.id)}
-            className={`group h-full px-2.5 flex items-center gap-1.5 text-[11px] font-semibold cursor-pointer border-x border-t rounded-t-md transition-colors shrink-0 ${
+            className={`group h-8 px-3 flex items-center gap-1.5 text-[11px] font-semibold cursor-pointer border-x border-t rounded-t-lg transition-all shrink-0 ${
               isActive
-                ? 'bg-[#FFFFFF] text-[#0F172A] border-[#E2E8F0] border-t-2 border-t-[#2563EB] -mb-px pb-px'
-                : 'bg-[#F1F5F9] text-[#475569] border-transparent hover:bg-[#FFFFFF]/70 hover:text-[#0F172A]'
+                ? 'bg-[#FFFFFF] text-[#0B1220] border-[#DCE3EC] border-t-2 border-t-[#2563EB] -mb-px pb-px shadow-[0_-1px_4px_rgba(15,23,42,0.04)]'
+                : 'bg-[#E5EBF2]/80 text-[#475569] border-transparent hover:bg-[#FFFFFF]/75 hover:text-[#0B1220]'
             }`}
           >
             <User className={`w-3 h-3 ${isActive ? 'text-[#2563EB]' : 'text-[#64748B]'}`} />

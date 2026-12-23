@@ -873,4 +873,75 @@ describe('ImageProcessor (Cloud AI / CV Pipeline)', () => {
     expect(res2.result.width).toBeGreaterThan(res2.result.height);
     expect(res2.result.aiNotes.join(' ')).not.toContain('37% lower band');
   });
+
+  it('produces speckle-free Sauvola B&W docs and neutralizes yellow cast on AI-enhanced photos', async () => {
+    const jobView = await manager.createJob();
+
+    // 1. Noisy shaded off-white doc with dark text strokes -> bw-binarized keeps blank areas pure white
+    const w = 240;
+    const h = 180;
+    const noisyDoc = Buffer.alloc(w * h * 3);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const shade = Math.round(215 - (x / w) * 45);
+        const ripple = ((x * 7 + y * 13) % 5) - 2; // subtle paper texture noise
+        const isText = y >= 70 && y <= 84 && x >= 40 && x <= 190 && (x % 16 < 10);
+        const val = isText ? 28 : Math.max(0, Math.min(255, shade + ripple));
+        const idx = (y * w + x) * 3;
+        noisyDoc[idx] = val;
+        noisyDoc[idx + 1] = val;
+        noisyDoc[idx + 2] = Math.max(0, val - 10); // slight warm paper cast
+      }
+    }
+    const docBuf = await sharp(noisyDoc, { raw: { width: w, height: h, channels: 3 } }).png().toBuffer();
+    const docItem = await manager.addFileToJob(jobView.jobId, {
+      buffer: docBuf,
+      filename: 'noisy-doc.png',
+      mimeType: 'image/png',
+    });
+    await processJobItem(manager.getJob(jobView.jobId)!, docItem, 'doc-clean-a4', {
+      mode: 'doc',
+      docMode: 'bw-binarized',
+      deshadow: 80,
+      autoQuad: false,
+      autoOrient: false,
+      aiEnhance: true,
+    });
+    const docOut = await sharp(docItem.processedPath!).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+    let blankWhite = 0;
+    let blankTotal = 0;
+    for (let y = 10; y < 50; y++) {
+      for (let x = 10; x < docOut.info.width - 10; x++) {
+        blankTotal++;
+        if (docOut.data[(y * docOut.info.width + x) * 3] >= 250) blankWhite++;
+      }
+    }
+    expect(blankWhite / blankTotal).toBeGreaterThan(0.99);
+
+    // 2. Strong indoor yellow tungsten cast on a photo -> auto-WB reduces R-B delta cleanly
+    const castPhoto = Buffer.alloc(160 * 160 * 3);
+    for (let i = 0; i < 160 * 160; i++) {
+      const idx = i * 3;
+      castPhoto[idx] = 190; // R
+      castPhoto[idx + 1] = 165; // G
+      castPhoto[idx + 2] = 115; // B (heavy yellow cast)
+    }
+    const castBuf = await sharp(castPhoto, { raw: { width: 160, height: 160, channels: 3 } }).png().toBuffer();
+    const photoItem = await manager.addFileToJob(jobView.jobId, {
+      buffer: castBuf,
+      filename: 'yellow-cast.png',
+      mimeType: 'image/png',
+    });
+    await processJobItem(manager.getJob(jobView.jobId)!, photoItem, 'photo-4x6', {
+      mode: 'photo',
+      autoQuad: false,
+      autoOrient: false,
+      aiEnhance: true,
+    });
+    const pOut = await sharp(photoItem.processedPath!).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+    const cIdx = (80 * pOut.info.width + 80) * 3;
+    const rbDiffAfter = pOut.data[cIdx] - pOut.data[cIdx + 2];
+    expect(rbDiffAfter).toBeLessThan(75); // noticeably reduced from initial 75
+    expect(pOut.data[cIdx]).toBeLessThan(255); // no highlight clipping
+  });
 });

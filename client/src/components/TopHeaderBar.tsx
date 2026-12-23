@@ -68,26 +68,31 @@ export const TopHeaderBar: React.FC<TopHeaderBarProps> = ({
   const isLowTtl = ttlSecondsRemaining <= 300;
 
   return (
-    <header className="min-h-12 shrink-0 bg-[#FFFFFF] border-b border-[#E2E8F0] px-2.5 py-1 flex flex-wrap xl:flex-nowrap items-center justify-between gap-1.5">
+    <header className="min-h-14 shrink-0 bg-[#FFFFFF]/95 backdrop-blur-sm border-b border-[#E2E8F0] px-3 py-1.5 flex flex-wrap xl:flex-nowrap items-center justify-between gap-2 shadow-[0_1px_3px_rgba(15,23,42,0.04)]">
       {/* Left: Brand + Job ID + TTL */}
-      <div className="flex items-center gap-1.5 shrink-0">
-        <div className="flex items-center gap-1.5">
-          <div className="w-7 h-7 rounded-lg bg-[#2563EB] text-white flex items-center justify-center shadow-sm">
-            <Printer className="w-3.5 h-3.5" />
+      <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-2">
+          <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-[#2563EB] to-[#4F46E5] text-white flex items-center justify-center shadow-[0_2px_8px_rgba(37,99,235,0.3)]">
+            <Printer className="w-4 h-4" />
           </div>
           <div className="leading-tight">
-            <div className="text-xs font-bold text-[#0F172A] tracking-tight whitespace-nowrap">
+            <div className="text-[13px] font-extrabold text-[#0B1220] tracking-tight whitespace-nowrap">
               DocPrint Studio
             </div>
-            <div className="text-[10px] font-medium text-[#475569] hidden 2xl:block">
-              Cloud AI Counter
+            <div className="text-[10px] font-semibold text-[#64748B] hidden 2xl:block">
+              Cloud AI Print Lab
             </div>
           </div>
         </div>
 
         <div className="h-5 w-px bg-[#E2E8F0] hidden xl:block" />
 
-        <div className="flex items-center gap-1 bg-[#F8FAFC] border border-[#E2E8F0] rounded-md px-2 py-1 whitespace-nowrap">
+        <div className="flex items-center gap-1.5 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg px-2.5 py-1 whitespace-nowrap">
+          <span
+            className={`w-1.5 h-1.5 rounded-full ${
+              isLowTtl ? 'bg-[#F59E0B] animate-pulse' : 'bg-[#10B981]'
+            }`}
+          />
           <span className="text-[11px] font-semibold text-[#0F172A] font-mono">
             #{jobId ? jobId.slice(0, 8) : '----'}
           </span>

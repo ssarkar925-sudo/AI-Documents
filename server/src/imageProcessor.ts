@@ -1014,26 +1014,42 @@ async function applyDocumentEnhancement(
     .raw()
     .toBuffer();
 
-  // Morphological dilation (max filter) with radius 6 on the small grid removes dark text strokes
-  // while keeping smooth lighting/shadow gradients intact, then smooth with blur.
+  // Separable morphological dilation (max filter) with radius 6 removes dark text strokes
+  // in O(gw*gh*rad) instead of O(gw*gh*rad^2) while keeping smooth lighting/shadow gradients.
   const rad = 6;
-  const dilated = new Uint8Array(gw * gh * 3);
+  const hDilated = new Uint8Array(gw * gh * 3);
   for (let y = 0; y < gh; y++) {
     for (let x = 0; x < gw; x++) {
       let maxR = 0;
       let maxG = 0;
       let maxB = 0;
-      const y0 = Math.max(0, y - rad);
-      const y1 = Math.min(gh - 1, y + rad);
       const x0 = Math.max(0, x - rad);
       const x1 = Math.min(gw - 1, x + rad);
+      for (let xx = x0; xx <= x1; xx++) {
+        const idx = (y * gw + xx) * 3;
+        if (smallBuf[idx] > maxR) maxR = smallBuf[idx];
+        if (smallBuf[idx + 1] > maxG) maxG = smallBuf[idx + 1];
+        if (smallBuf[idx + 2] > maxB) maxB = smallBuf[idx + 2];
+      }
+      const outIdx = (y * gw + x) * 3;
+      hDilated[outIdx] = maxR;
+      hDilated[outIdx + 1] = maxG;
+      hDilated[outIdx + 2] = maxB;
+    }
+  }
+  const dilated = new Uint8Array(gw * gh * 3);
+  for (let y = 0; y < gh; y++) {
+    const y0 = Math.max(0, y - rad);
+    const y1 = Math.min(gh - 1, y + rad);
+    for (let x = 0; x < gw; x++) {
+      let maxR = 0;
+      let maxG = 0;
+      let maxB = 0;
       for (let yy = y0; yy <= y1; yy++) {
-        for (let xx = x0; xx <= x1; xx++) {
-          const idx = (yy * gw + xx) * 3;
-          if (smallBuf[idx] > maxR) maxR = smallBuf[idx];
-          if (smallBuf[idx + 1] > maxG) maxG = smallBuf[idx + 1];
-          if (smallBuf[idx + 2] > maxB) maxB = smallBuf[idx + 2];
-        }
+        const idx = (yy * gw + x) * 3;
+        if (hDilated[idx] > maxR) maxR = hDilated[idx];
+        if (hDilated[idx + 1] > maxG) maxG = hDilated[idx + 1];
+        if (hDilated[idx + 2] > maxB) maxB = hDilated[idx + 2];
       }
       const outIdx = (y * gw + x) * 3;
       dilated[outIdx] = maxR;
@@ -1109,18 +1125,27 @@ async function applyDocumentEnhancement(
   }
 
   if (docMode === 'bw-binarized') {
-    // Fast 2D integral image adaptive thresholding
-    const integral = new Float64Array((w + 1) * (h + 1));
+    // Sauvola adaptive thresholding via dual integral images (mean + variance):
+    // crisp ink strokes on shaded docs while suppressing speckle noise on blank paper.
+    const stride = w + 1;
+    const integral = new Float64Array(stride * (h + 1));
+    const integralSq = new Float64Array(stride * (h + 1));
     for (let y = 0; y < h; y++) {
       let rowSum = 0;
+      let rowSq = 0;
       for (let x = 0; x < w; x++) {
-        rowSum += out[(y * w + x) * 3];
-        integral[(y + 1) * (w + 1) + (x + 1)] =
-          integral[y * (w + 1) + (x + 1)] + rowSum;
+        const v = out[(y * w + x) * 3];
+        rowSum += v;
+        rowSq += v * v;
+        const idxI = (y + 1) * stride + (x + 1);
+        integral[idxI] = integral[y * stride + (x + 1)] + rowSum;
+        integralSq[idxI] = integralSq[y * stride + (x + 1)] + rowSq;
       }
     }
 
-    const winRad = Math.max(8, Math.min(40, Math.round(Math.min(w, h) / 28)));
+    const winRad = Math.max(10, Math.min(42, Math.round(Math.min(w, h) / 24)));
+    const k = 0.22;
+    const dynR = 128;
     for (let y = 0; y < h; y++) {
       const y0 = Math.max(0, y - winRad);
       const y1 = Math.min(h - 1, y + winRad);
@@ -1128,16 +1153,20 @@ async function applyDocumentEnhancement(
         const x0 = Math.max(0, x - winRad);
         const x1 = Math.min(w - 1, x + winRad);
         const area = (x1 - x0 + 1) * (y1 - y0 + 1);
-        const sum =
-          integral[(y1 + 1) * (w + 1) + (x1 + 1)] -
-          integral[y0 * (w + 1) + (x1 + 1)] -
-          integral[(y1 + 1) * (w + 1) + x0] +
-          integral[y0 * (w + 1) + x0];
-        const localMean = sum / area;
+        const a = (y1 + 1) * stride + (x1 + 1);
+        const b = y0 * stride + (x1 + 1);
+        const c = (y1 + 1) * stride + x0;
+        const d = y0 * stride + x0;
+        const sum = integral[a] - integral[b] - integral[c] + integral[d];
+        const sumSq = integralSq[a] - integralSq[b] - integralSq[c] + integralSq[d];
+        const mean = sum / area;
+        const variance = Math.max(0, sumSq / area - mean * mean);
+        const std = Math.sqrt(variance);
+        const threshold = mean * (1 + k * (std / dynR - 1));
         const idx = (y * w + x) * 3;
         const val = out[idx];
-        // Ink is noticeably darker than local paper mean (or absolute dark)
-        const bin = val < localMean - 14 || val < 110 ? 0 : 255;
+        // Low-variance blank paper stays white; true ink strokes snap cleanly black.
+        const bin = (std > 6 && val < threshold) || val < 72 ? 0 : 255;
         out[idx] = bin;
         out[idx + 1] = bin;
         out[idx + 2] = bin;
@@ -1423,15 +1452,41 @@ async function applyToneAndColor(
     const h = info.height;
     const total = w * h;
 
-    // Optional AI auto-levels percentile stretch
+    // Optional AI auto-levels percentile stretch + conservative gray-world white balance
     let lowCut = 0;
     let highCut = 255;
+    let wbR = 1;
+    let wbG = 1;
+    let wbB = 1;
     if (recipe.aiEnhance) {
       const hist = new Uint32Array(256);
+      let sumR = 0;
+      let sumG = 0;
+      let sumB = 0;
+      let midCount = 0;
       for (let i = 0; i < total; i++) {
         const idx = i * 3;
-        const lum = Math.round(0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2]);
+        const r = data[idx];
+        const g = data[idx + 1];
+        const b = data[idx + 2];
+        const lum = Math.round(0.299 * r + 0.587 * g + 0.114 * b);
         hist[clamp(lum, 0, 255)]++;
+        if (lum >= 25 && lum <= 235) {
+          sumR += r;
+          sumG += g;
+          sumB += b;
+          midCount++;
+        }
+      }
+      if (recipe.mode === 'photo' && midCount > total * 0.15) {
+        const avgR = sumR / midCount;
+        const avgG = sumG / midCount;
+        const avgB = sumB / midCount;
+        const avgGray = (avgR + avgG + avgB) / 3;
+        // Blend 70% toward neutral to kill harsh tungsten/green casts while keeping natural skin warmth
+        wbR = 1 + (clamp(avgGray / Math.max(20, avgR), 0.76, 1.28) - 1) * 0.7;
+        wbG = 1 + (clamp(avgGray / Math.max(20, avgG), 0.76, 1.28) - 1) * 0.7;
+        wbB = 1 + (clamp(avgGray / Math.max(20, avgB), 0.76, 1.28) - 1) * 0.7;
       }
       const targetLow = total * 0.01;
       const targetHigh = total * 0.99;
@@ -1476,16 +1531,35 @@ async function applyToneAndColor(
         b = (b - lowCut) * stretchScale;
       }
 
-      // Gentle studio fill-light lift on dim/midtone regions for AI-enhanced photos
       if (recipe.aiEnhance && recipe.mode === 'photo') {
-        const lift = (v: number) => {
+        r *= wbR;
+        g *= wbG;
+        b *= wbB;
+      }
+
+      // Studio fill-light shadow lift + soft highlight-protecting S-curve for AI photos
+      if (recipe.aiEnhance && recipe.mode === 'photo') {
+        const shapeTone = (v: number) => {
           const nv = clamp(v / 255, 0, 1);
-          const lifted = Math.pow(nv, 0.88) * 255;
-          return v * 0.45 + lifted * 0.55;
+          const lifted = Math.pow(nv, 0.9);
+          // Smooth S-curve: lifted shadows, crisp midtones, shouldered highlights (no forehead blow-out)
+          const sCurve = lifted * lifted * (3 - 2 * lifted);
+          const blended = lifted * 0.72 + sCurve * 0.28;
+          return (nv * 0.35 + blended * 0.65) * 255;
         };
-        r = lift(r);
-        g = lift(g);
-        b = lift(b);
+        r = shapeTone(r);
+        g = shapeTone(g);
+        b = shapeTone(b);
+
+        // Gentle vibrance: boosts muted colors slightly more than already-saturated tones/skin
+        const maxC = Math.max(r, g, b);
+        const minC = Math.min(r, g, b);
+        const satEst = maxC > 1 ? (maxC - minC) / maxC : 0;
+        const vibGain = 1 + 0.08 * (1 - satEst);
+        const lumV = 0.299 * r + 0.587 * g + 0.114 * b;
+        r = lumV + (r - lumV) * vibGain;
+        g = lumV + (g - lumV) * vibGain;
+        b = lumV + (b - lumV) * vibGain;
       }
 
       // Exposure & brightness
@@ -1522,11 +1596,17 @@ async function applyToneAndColor(
       .toBuffer();
   }
 
-  // Sharpening
-  const effectiveSharpen = recipe.aiEnhance ? Math.max(recipe.sharpen, 18) : recipe.sharpen;
+  // Noise-safe sharpening tuned per mode (crisper on text docs, smoother on portraits)
+  const effectiveSharpen = recipe.aiEnhance ? Math.max(recipe.sharpen, recipe.mode === 'photo' ? 16 : 24) : recipe.sharpen;
   if (effectiveSharpen > 0) {
-    const sigma = 0.5 + (effectiveSharpen / 100) * 1.4;
-    current = await sharp(current).sharpen({ sigma, m1: 0.5, m2: 1.8 }).png().toBuffer();
+    if (recipe.aiEnhance && recipe.mode === 'photo') {
+      current = await sharp(current).blur(0.35).png().toBuffer();
+    }
+    const sigma = 0.5 + (effectiveSharpen / 100) * 1.25;
+    current = await sharp(current)
+      .sharpen({ sigma, m1: recipe.mode === 'photo' ? 0.6 : 0.4, m2: recipe.mode === 'photo' ? 1.4 : 2.1 })
+      .png()
+      .toBuffer();
   }
 
   return current;

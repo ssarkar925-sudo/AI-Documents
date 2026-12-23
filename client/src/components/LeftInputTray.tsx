@@ -109,7 +109,7 @@ export const LeftInputTray: React.FC<LeftInputTrayProps> = ({
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
-      className={`w-56 xl:w-64 shrink-0 bg-[#F8FAFC] border-r border-[#E2E8F0] flex flex-col h-full transition-colors ${
+      className={`w-60 xl:w-64 shrink-0 bg-[#F8FAFC] border-r border-[#DCE3EC] flex flex-col h-full transition-colors ${
         dragOver ? 'bg-[#EFF6FF] ring-2 ring-inset ring-[#2563EB]' : ''
       }`}
     >
@@ -149,10 +149,12 @@ export const LeftInputTray: React.FC<LeftInputTrayProps> = ({
           <div className="space-y-2.5">
             <div
               onClick={onOpenFiles}
-              className="h-52 rounded-lg border-2 border-dashed border-[#CBD5E1] hover:border-[#2563EB] bg-[#FFFFFF] p-4 flex flex-col items-center justify-center text-center cursor-pointer transition-colors"
+              className="h-52 rounded-xl border-2 border-dashed border-[#CBD5E1] hover:border-[#2563EB] bg-[#FFFFFF] hover:bg-[#F8FBFF] p-4 flex flex-col items-center justify-center text-center cursor-pointer transition-all shadow-[0_1px_2px_rgba(15,23,42,0.03)]"
             >
-              <UploadCloud className="w-8 h-8 text-[#2563EB] mb-2" />
-              <p className="text-xs font-semibold text-[#0F172A]">
+              <div className="w-11 h-11 rounded-2xl bg-[#EFF6FF] text-[#2563EB] flex items-center justify-center mb-2.5">
+                <UploadCloud className="w-5 h-5" />
+              </div>
+              <p className="text-xs font-bold text-[#0B1220]">
                 Drop customer files here
               </p>
               <p className="text-[11px] text-[#475569] mt-1 leading-relaxed">
@@ -213,10 +215,10 @@ export const LeftInputTray: React.FC<LeftInputTrayProps> = ({
               <div
                 key={item.itemId}
                 onClick={() => onSelectItem(item.itemId)}
-                className={`group rounded-lg border p-2 cursor-pointer transition-all bg-[#FFFFFF] ${
+                className={`group rounded-xl border p-2 cursor-pointer transition-all bg-[#FFFFFF] ${
                   isSelected
-                    ? 'border-[#2563EB] ring-1 ring-[#2563EB] shadow-sm'
-                    : 'border-[#E2E8F0] hover:border-[#CBD5E1]'
+                    ? 'border-[#2563EB] ring-1 ring-[#2563EB]/30 shadow-[0_3px_10px_rgba(37,99,235,0.12)]'
+                    : 'border-[#E2E8F0] hover:border-[#CBD5E1] hover:shadow-[0_2px_6px_rgba(15,23,42,0.05)]'
                 }`}
               >
                 <div className="flex items-start gap-2">

@@ -87,11 +87,11 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   onSwapFrontBack,
 }) => {
   return (
-    <aside className="w-72 xl:w-80 shrink-0 bg-[#F8FAFC] border-l border-[#E2E8F0] h-full overflow-y-auto flex flex-col divide-y divide-[#E2E8F0]">
+    <aside className="w-72 xl:w-80 shrink-0 bg-[#F4F6FA] border-l border-[#DCE3EC] h-full overflow-y-auto flex flex-col gap-2 p-2">
       {/* Section 1: 1-Click Presets */}
-      <section className="p-3 bg-[#FFFFFF]">
+      <section className="p-3 bg-[#FFFFFF] rounded-xl border border-[#E2E8F0] shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
         <div className="flex items-center justify-between mb-2">
-          <h2 className="text-xs font-bold uppercase tracking-wider text-[#0F172A]">
+          <h2 className="text-[11px] font-bold uppercase tracking-wider text-[#0B1220]">
             1-Click Presets
           </h2>
           <span className="text-[10px] font-mono text-[#64748B]">Keys 1–7</span>
@@ -106,10 +106,10 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 type="button"
                 onClick={() => onSelectPreset(p.id)}
                 title={p.description}
-                className={`text-left px-2.5 py-2 rounded-md border transition-all flex items-center justify-between gap-1 ${
+                className={`text-left px-2.5 py-2 rounded-lg border transition-all flex items-center justify-between gap-1 ${
                   active
-                    ? 'bg-[#2563EB] text-white border-[#2563EB] shadow-sm'
-                    : 'bg-[#F8FAFC] hover:bg-[#F1F5F9] text-[#0F172A] border-[#E2E8F0]'
+                    ? 'bg-gradient-to-r from-[#2563EB] to-[#4F46E5] text-white border-transparent shadow-[0_2px_8px_rgba(37,99,235,0.28)]'
+                    : 'bg-[#F8FAFC] hover:bg-[#EFF6FF]/70 hover:border-[#BFDBFE] text-[#0B1220] border-[#E2E8F0]'
                 }`}
               >
                 <span className="text-xs font-semibold truncate">{p.shortLabel}</span>
@@ -411,7 +411,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
       </section>
 
       {/* Section 2: Quick Adjust & Cloud AI */}
-      <section className="p-3 space-y-3">
+      <section className="p-3 space-y-3 bg-[#FFFFFF] rounded-xl border border-[#E2E8F0] shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
         <div className="flex items-center justify-between">
           <h2 className="text-xs font-bold uppercase tracking-wider text-[#0F172A]">
             Quick Adjust & Cloud AI
@@ -618,7 +618,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
       </section>
 
       {/* Section 3: Sheet Layout Controls */}
-      <section className="p-3 space-y-2.5 bg-[#FFFFFF]">
+      <section className="p-3 space-y-2.5 bg-[#FFFFFF] rounded-xl border border-[#E2E8F0] shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
         <h2 className="text-xs font-bold uppercase tracking-wider text-[#0F172A]">
           Sheet Layout (300 DPI)
         </h2>
@@ -795,7 +795,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
       </section>
 
       {/* Section 4: Portal Ready (KB) Optimizer */}
-      <section className="p-3 space-y-2 bg-[#F8FAFC]">
+      <section className="p-3 space-y-2 bg-[#FFFFFF] rounded-xl border border-[#E2E8F0] shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
         <div className="flex items-center justify-between">
           <h2 className="text-xs font-bold uppercase tracking-wider text-[#0F172A]">
             Portal Ready (KB)

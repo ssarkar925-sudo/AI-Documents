@@ -53,10 +53,10 @@ export const BottomPrintBar: React.FC<BottomPrintBarProps> = ({
         : `${sheet.copies} ${sheet.copies === 1 ? 'copy' : 'copies'}`;
 
   return (
-    <footer className="min-h-12 shrink-0 bg-[#FFFFFF] border-t border-[#E2E8F0] px-3 py-1.5 flex flex-wrap xl:flex-nowrap items-center justify-between gap-2">
+    <footer className="min-h-14 shrink-0 bg-[#FFFFFF]/95 backdrop-blur-sm border-t border-[#E2E8F0] px-3.5 py-2 flex flex-wrap xl:flex-nowrap items-center justify-between gap-2 shadow-[0_-2px_8px_rgba(15,23,42,0.03)]">
       {/* Left: Scale Reminder */}
       <div className="flex items-center gap-2 shrink-0">
-        <div className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[#EFF6FF] border border-[#BFDBFE] text-[#1D4ED8] text-[11px] font-semibold shrink-0 whitespace-nowrap">
+        <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#EFF6FF] border border-[#BFDBFE] text-[#1D4ED8] text-[11px] font-semibold shrink-0 whitespace-nowrap">
           <ShieldCheck className="w-3.5 h-3.5" />
           <span>Scale: 100%</span>
         </div>
@@ -178,7 +178,7 @@ export const BottomPrintBar: React.FC<BottomPrintBarProps> = ({
           type="button"
           disabled={!hasItems || printing}
           onClick={onPrintNow}
-          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold rounded-md bg-[#2563EB] hover:bg-[#1D4ED8] text-white shadow-sm transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
+          className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold rounded-lg bg-gradient-to-r from-[#2563EB] to-[#4F46E5] hover:from-[#1D4ED8] hover:to-[#4338CA] text-white shadow-[0_3px_10px_rgba(37,99,235,0.28)] transition-all disabled:opacity-45 disabled:cursor-not-allowed disabled:shadow-none"
           title="Generate 300 DPI PDF and open print dialog (Ctrl+P)"
         >
           {printing ? (

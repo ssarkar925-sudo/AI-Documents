@@ -313,17 +313,17 @@ export const CenterLiveCanvas: React.FC<CenterLiveCanvasProps> = ({
   const paperInfo = PAPER_DIMENSIONS_MM[sheet.paper];
 
   return (
-    <main className="flex-1 min-w-0 min-h-0 bg-[#F1F5F9] flex flex-col h-full overflow-hidden">
+    <main className="flex-1 min-w-0 min-h-0 studio-canvas-bg flex flex-col h-full overflow-hidden">
       {/* Canvas Top Sub-Toolbar */}
-      <div className="min-h-11 shrink-0 bg-[#FFFFFF] border-b border-[#E2E8F0] px-3 py-1.5 flex flex-wrap xl:flex-nowrap items-center justify-between gap-2">
+      <div className="min-h-11 shrink-0 bg-[#FFFFFF]/95 backdrop-blur-sm border-b border-[#DCE3EC] px-3 py-1.5 flex flex-wrap xl:flex-nowrap items-center justify-between gap-2 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
         {/* Edit View / Sheet Print Preview Tabs */}
-        <div className="flex items-center gap-1 bg-[#F1F5F9] p-0.5 rounded-md border border-[#E2E8F0] shrink-0">
+        <div className="flex items-center gap-1 bg-[#EEF2F6] p-0.5 rounded-lg border border-[#DCE3EC] shrink-0">
           <button
             type="button"
             onClick={() => onChangeViewMode('edit')}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded transition-colors ${
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-md transition-all ${
               viewMode === 'edit'
-                ? 'bg-[#FFFFFF] text-[#0F172A] shadow-sm border border-[#E2E8F0]'
+                ? 'bg-[#FFFFFF] text-[#0B1220] shadow-[0_1px_3px_rgba(15,23,42,0.08)] border border-[#E2E8F0]'
                 : 'text-[#475569] hover:text-[#0F172A]'
             }`}
           >

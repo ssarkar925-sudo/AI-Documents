@@ -663,9 +663,14 @@ export function createApp(options: CreateAppOptions = {}) {
     }
   });
 
-  // SSE stream for live updates (QR uploads, processing updates)
+  // SSE stream for live updates (QR uploads, processing updates).
+  // Disabled on Vercel serverless to avoid 60s timeout storms; clients poll cleanly.
   app.get('/api/jobs/:jobId/events', async (req: Request, res: Response, next: NextFunction) => {
     try {
+      if (process.env.VERCEL) {
+        res.status(204).end();
+        return;
+      }
       const jobId = param(req.params.jobId);
       const job = await jobManager.ensurePublicJob(jobId);
     if (!job) {
@@ -1674,6 +1679,14 @@ export function createApp(options: CreateAppOptions = {}) {
     }
     if (err instanceof multer.MulterError) {
       res.status(400).json({ error: err.message });
+      return;
+    }
+    const errName = err instanceof Error ? err.name : '';
+    if (errName === 'BlobStoreSuspendedError') {
+      console.error('[DocPrint API] Vercel Blob store suspended:', err);
+      res.status(503).json({
+        error: 'Ephemeral file storage is suspended on Vercel Blob. Restore the store or switch storage backend.',
+      });
       return;
     }
     console.error('[DocPrint API] Unhandled error:', err);

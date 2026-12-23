@@ -26,7 +26,6 @@ interface BottomPrintBarProps {
 
 export const BottomPrintBar: React.FC<BottomPrintBarProps> = ({
   sheet,
-  preset,
   hasItems,
   hasJob,
   itemCount,
@@ -45,35 +44,25 @@ export const BottomPrintBar: React.FC<BottomPrintBarProps> = ({
   onPrintReceipt,
   onPrintNow,
 }) => {
-  const copySummary =
-    preset === 'id-fb-a4' || preset === 'id-fb-4x6'
-      ? 'Front+Back 1:1 CR80'
-      : preset === 'aadhaar-pan-a4'
-        ? 'Side-by-Side A4'
-        : `${sheet.copies} ${sheet.copies === 1 ? 'copy' : 'copies'}`;
-
   return (
-    <footer className="min-h-14 shrink-0 bg-[#FFFFFF]/95 backdrop-blur-sm border-t border-[#E2E8F0] px-3.5 py-2 flex flex-wrap xl:flex-nowrap items-center justify-between gap-2 shadow-[0_-2px_8px_rgba(15,23,42,0.03)]">
-      {/* Left: Scale Reminder */}
-      <div className="flex items-center gap-2 shrink-0">
-        <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#EFF6FF] border border-[#BFDBFE] text-[#1D4ED8] text-[11px] font-semibold shrink-0 whitespace-nowrap">
-          <ShieldCheck className="w-3.5 h-3.5" />
-          <span>Scale: 100%</span>
+    <div className="pointer-events-none absolute inset-x-0 bottom-3.5 z-20 flex justify-center px-3">
+      <footer className="pointer-events-auto max-w-full overflow-x-auto bg-[#FFFFFF]/95 backdrop-blur-md border border-[#E5E1D8] rounded-2xl shadow-[0_12px_32px_rgba(24,24,27,0.12),0_2px_6px_rgba(24,24,27,0.06)] px-2.5 py-2 flex items-center gap-1.5 whitespace-nowrap">
+        {/* 100% Scale Badge */}
+        <div
+          className="hidden sm:inline-flex items-center gap-1 px-2 py-1 rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] text-[#065F46] text-[10px] font-bold"
+          title="Keep print dialog at Actual Size (100%)"
+        >
+          <ShieldCheck className="w-3 h-3" />
+          <span>100%</span>
         </div>
-        <span className="hidden 2xl:inline text-xs text-[#475569] whitespace-nowrap">
-          Keep browser print dialog at Actual Size (disable Fit-to-Page)
-        </span>
-      </div>
 
-      {/* Center: Printer Profile + Output Summary */}
-      <div className="hidden md:flex items-center gap-1.5 shrink-0">
+        {/* Printer Profile */}
         {profiles.length > 0 && (
           <select
             aria-label="Printer Profile"
             value={activeProfileId ?? ''}
             onChange={(e) => onSelectProfile(e.target.value)}
-            className="rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-2 py-1 text-[11px] font-semibold text-[#0F172A] focus:outline-none focus:border-[#2563EB] max-w-[145px]"
-            title="Select calibrated printer profile"
+            className="hidden md:block rounded-xl border border-[#E5E1D8] bg-[#FAF9F6] px-2 py-1.5 text-[11px] font-semibold text-[#18181B] focus:outline-none focus:border-[#18181B] max-w-[140px]"
           >
             {profiles.map((p) => (
               <option key={p.id} value={p.id}>
@@ -83,112 +72,101 @@ export const BottomPrintBar: React.FC<BottomPrintBarProps> = ({
           </select>
         )}
 
-        <div className="flex items-center gap-1.5 text-[11px] font-medium text-[#0F172A] bg-[#F8FAFC] border border-[#E2E8F0] rounded-md px-2.5 py-1 whitespace-nowrap">
-          <span className="font-semibold">{sheet.paper}</span>
-          <span className="text-[#CBD5E1]">·</span>
-          <span className="font-mono">300 DPI</span>
-          <span className="text-[#CBD5E1]">·</span>
-          <span>{copySummary}</span>
-          {sheet.cutMarks && (
-            <>
-              <span className="text-[#CBD5E1]">·</span>
-              <span className="text-[#475569]">Cut Marks</span>
-            </>
-          )}
+        <div className="hidden md:block text-[11px] font-mono font-semibold text-[#57534E] px-1.5">
+          {sheet.paper} · {sheet.copies}×
         </div>
-      </div>
 
-      {/* Right: Export & Print CTA */}
-      <div className="flex flex-wrap xl:flex-nowrap items-center gap-1.5 min-w-0 whitespace-nowrap">
+        <div className="hidden sm:block h-5 w-px bg-[#E5E1D8] mx-0.5" />
+
         {itemCount >= 2 && (
           <button
             type="button"
             disabled={!hasItems || exporting !== null}
             onClick={onExportBatchPdf}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-md bg-[#F8FAFC] hover:bg-[#EFF6FF] text-[#1D4ED8] border border-[#BFDBFE] transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
-            title="Export multi-page Batch 300 DPI PDF across all files"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-xl bg-[#FAF9F6] hover:bg-[#F4F2EC] text-[#18181B] border border-[#E5E1D8] transition-colors disabled:opacity-45"
           >
             {exporting === 'batch-pdf' ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
             ) : (
-              <Files className="w-3.5 h-3.5" />
+              <Files className="w-3.5 h-3.5 text-[#57534E]" />
             )}
-            <span>Batch PDF</span>
+            <span>Batch</span>
           </button>
         )}
+
         <button
           type="button"
           disabled={!hasItems || exporting !== null}
           onClick={onExportJpg}
-          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-md bg-[#FFFFFF] hover:bg-[#F8FAFC] text-[#0F172A] border border-[#E2E8F0] transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
-          title="Download 300 DPI sRGB JPEG"
+          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-xl bg-[#FAF9F6] hover:bg-[#F4F2EC] text-[#18181B] border border-[#E5E1D8] transition-colors disabled:opacity-45"
+          title="Download 300 DPI JPEG"
         >
           {exporting === 'jpeg' ? (
             <Loader2 className="w-3.5 h-3.5 animate-spin" />
           ) : (
-            <Download className="w-3.5 h-3.5 text-[#475569]" />
+            <Download className="w-3.5 h-3.5 text-[#57534E]" />
           )}
-          <span>Export JPG</span>
+          <span>JPG</span>
         </button>
 
         <button
           type="button"
           disabled={!hasItems || exporting !== null}
           onClick={onExportPdf}
-          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-md bg-[#FFFFFF] hover:bg-[#F8FAFC] text-[#0F172A] border border-[#E2E8F0] transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
-          title="Download 300 DPI Print-Ready PDF (Ctrl+S)"
+          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-xl bg-[#FAF9F6] hover:bg-[#F4F2EC] text-[#18181B] border border-[#E5E1D8] transition-colors disabled:opacity-45"
+          title="Download 300 DPI PDF (Ctrl+S)"
         >
           {exporting === 'pdf' ? (
             <Loader2 className="w-3.5 h-3.5 animate-spin" />
           ) : (
-            <FileDown className="w-3.5 h-3.5 text-[#475569]" />
+            <FileDown className="w-3.5 h-3.5 text-[#57534E]" />
           )}
-          <span>Export PDF</span>
+          <span>PDF</span>
         </button>
 
         <button
           type="button"
           disabled={!hasJob || printingReceipt}
           onClick={onPrintReceipt}
-          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-md bg-[#F8FAFC] hover:bg-[#F1F5F9] text-[#0F172A] border border-[#E2E8F0] transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
-          title={`Generate ${receiptWidthMm}mm Thermal Counter Receipt PDF`}
+          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-xl bg-[#FAF9F6] hover:bg-[#F4F2EC] text-[#18181B] border border-[#E5E1D8] transition-colors disabled:opacity-45"
+          title={`${receiptWidthMm}mm Thermal Receipt`}
         >
           {printingReceipt ? (
             <Loader2 className="w-3.5 h-3.5 animate-spin" />
           ) : (
-            <ReceiptText className="w-3.5 h-3.5 text-[#475569]" />
+            <ReceiptText className="w-3.5 h-3.5 text-[#57534E]" />
           )}
           <span>Receipt</span>
         </button>
 
         <label
-          className="inline-flex items-center gap-1 text-[11px] font-medium text-[#475569] cursor-pointer px-1.5"
-          title="Attempt silent Windows print bridge before browser print dialog"
+          className="hidden xl:inline-flex items-center gap-1 text-[11px] font-medium text-[#78716C] cursor-pointer px-1.5"
+          title="Attempt silent Windows print bridge"
         >
           <input
             type="checkbox"
             checked={silentPrint}
             onChange={(e) => onToggleSilentPrint(e.target.checked)}
-            className="rounded border-[#CBD5E1] text-[#2563EB] focus:ring-[#2563EB]"
+            className="rounded border-[#D6D1C7] accent-[#18181B]"
           />
-          <span>Silent Print</span>
+          <span>Silent</span>
         </label>
 
         <button
           type="button"
           disabled={!hasItems || printing}
           onClick={onPrintNow}
-          className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold rounded-lg bg-gradient-to-r from-[#2563EB] to-[#4F46E5] hover:from-[#1D4ED8] hover:to-[#4338CA] text-white shadow-[0_3px_10px_rgba(37,99,235,0.28)] transition-all disabled:opacity-45 disabled:cursor-not-allowed disabled:shadow-none"
-          title="Generate 300 DPI PDF and open print dialog (Ctrl+P)"
+          className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold rounded-xl bg-[#18181B] hover:bg-[#059669] text-white shadow-sm transition-colors disabled:opacity-45 disabled:hover:bg-[#18181B]"
+          title="Render 300 DPI PDF & print (Ctrl+P)"
         >
           {printing ? (
-            <Loader2 className="w-4 h-4 animate-spin" />
+            <Loader2 className="w-3.5 h-3.5 animate-spin" />
           ) : (
-            <Printer className="w-4 h-4" />
+            <Printer className="w-3.5 h-3.5" />
           )}
-          <span>PRINT NOW</span>
+          <span>Print Now</span>
         </button>
-      </div>
-    </footer>
+      </footer>
+    </div>
   );
 };

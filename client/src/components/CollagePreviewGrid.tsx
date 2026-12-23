@@ -170,8 +170,8 @@ export const CollagePreviewGrid: React.FC<CollagePreviewGridProps> = ({
         <div
           className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-medium flex items-center justify-between gap-2 ${
             selectedIndex !== null
-              ? 'bg-[#EFF6FF] border-[#93C5FD] text-[#1D4ED8]'
-              : 'bg-[#F8FAFC] border-[#E2E8F0] text-[#475569]'
+              ? 'bg-[#ECFDF5] border-[#93C5FD] text-[#065F46]'
+              : 'bg-[#FAF9F6] border-[#E5E1D8] text-[#57534E]'
           }`}
         >
           <span className="flex items-center gap-1.5">
@@ -192,9 +192,9 @@ export const CollagePreviewGrid: React.FC<CollagePreviewGridProps> = ({
         </div>
       )}
 
-      <div className="flex items-center justify-center p-2 bg-[#E2E8F0]/70 rounded-xl border border-[#CBD5E1]">
+      <div className="flex items-center justify-center p-2 bg-[#E5E1D8]/70 rounded-xl border border-[#D6D1C7]">
         <div
-          className={`relative w-full ${compact ? 'max-w-[240px]' : 'max-w-[300px]'} rounded-md shadow-md border border-[#CBD5E1] overflow-hidden transition-colors`}
+          className={`relative w-full ${compact ? 'max-w-[240px]' : 'max-w-[300px]'} rounded-md shadow-md border border-[#D6D1C7] overflow-hidden transition-colors`}
           style={{
             aspectRatio: `${sheetW} / ${sheetH}`,
             backgroundColor: bgColor,
@@ -228,13 +228,13 @@ export const CollagePreviewGrid: React.FC<CollagePreviewGridProps> = ({
                     }}
                     className={`relative w-full h-full bg-[#FFFFFF] border rounded-[3px] p-1.5 pb-4 flex flex-col shadow-sm transition-all text-left overflow-hidden ${
                       isSelected
-                        ? 'border-[#2563EB] ring-2 ring-[#2563EB] scale-[0.98]'
+                        ? 'border-[#18181B] ring-2 ring-[#18181B] scale-[0.98]'
                         : interactive
-                          ? 'border-[#CBD5E1] hover:border-[#60A5FA] cursor-pointer'
-                          : 'border-[#E2E8F0] cursor-default'
+                          ? 'border-[#D6D1C7] hover:border-[#60A5FA] cursor-pointer'
+                          : 'border-[#E5E1D8] cursor-default'
                     }`}
                   >
-                    <div className="relative flex-1 w-full bg-[#F1F5F9] overflow-hidden rounded-[2px] flex items-center justify-center">
+                    <div className="relative flex-1 w-full bg-[#F4F2EC] overflow-hidden rounded-[2px] flex items-center justify-center">
                       {item ? (
                         <img
                           src={item.url}
@@ -243,10 +243,10 @@ export const CollagePreviewGrid: React.FC<CollagePreviewGridProps> = ({
                           className={`w-full h-full ${fitMode === 'fit' ? 'object-contain' : 'object-cover'}`}
                         />
                       ) : (
-                        <ImagePlus className="w-4 h-4 text-[#94A3B8]" />
+                        <ImagePlus className="w-4 h-4 text-[#A8A29E]" />
                       )}
                       {isFilled && (
-                        <span className="absolute top-1 left-1 w-4 h-4 rounded-full bg-[#0F172A]/70 text-white text-[9px] font-bold flex items-center justify-center">
+                        <span className="absolute top-1 left-1 w-4 h-4 rounded-full bg-[#18181B]/70 text-white text-[9px] font-bold flex items-center justify-center">
                           {cell.index + 1}
                         </span>
                       )}
@@ -266,10 +266,10 @@ export const CollagePreviewGrid: React.FC<CollagePreviewGridProps> = ({
                     gridRow: cell.gridRow,
                   }}
                   className={`relative w-full h-full rounded-[3px] overflow-hidden flex items-center justify-center transition-all ${
-                    isFilled ? 'bg-[#E2E8F0]/50' : 'bg-[#F8FAFC] border border-dashed border-[#CBD5E1]'
+                    isFilled ? 'bg-[#E5E1D8]/50' : 'bg-[#FAF9F6] border border-dashed border-[#D6D1C7]'
                   } ${
                     isSelected
-                      ? 'ring-2 ring-[#2563EB] ring-offset-1 scale-[0.98]'
+                      ? 'ring-2 ring-[#18181B] ring-offset-1 scale-[0.98]'
                       : interactive
                         ? 'hover:ring-2 hover:ring-[#93C5FD] cursor-pointer'
                         : 'cursor-default'
@@ -283,15 +283,15 @@ export const CollagePreviewGrid: React.FC<CollagePreviewGridProps> = ({
                         draggable={false}
                         className={`w-full h-full ${fitMode === 'fit' ? 'object-contain' : 'object-cover'}`}
                       />
-                      <span className="absolute top-1 left-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[#0F172A]/70 text-white text-[9px] font-bold flex items-center justify-center">
+                      <span className="absolute top-1 left-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[#18181B]/70 text-white text-[9px] font-bold flex items-center justify-center">
                         {cell.index + 1}
                       </span>
                       {isSelected && (
-                        <span className="absolute inset-0 bg-[#2563EB]/20 border-2 border-[#2563EB] rounded-[3px] pointer-events-none" />
+                        <span className="absolute inset-0 bg-[#18181B]/20 border-2 border-[#18181B] rounded-[3px] pointer-events-none" />
                       )}
                     </>
                   ) : (
-                    <div className="flex flex-col items-center gap-0.5 text-[#94A3B8]">
+                    <div className="flex flex-col items-center gap-0.5 text-[#A8A29E]">
                       <ImagePlus className="w-4 h-4" />
                       <span className="text-[9px] font-semibold">{cell.index + 1}</span>
                     </div>

@@ -87,14 +87,14 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   onSwapFrontBack,
 }) => {
   return (
-    <aside className="w-72 xl:w-80 shrink-0 bg-[#F4F6FA] border-l border-[#DCE3EC] h-full overflow-y-auto flex flex-col gap-2 p-2">
+    <aside className="w-72 xl:w-80 shrink-0 bg-[#FAF9F6] border-l border-[#E5E1D8] h-full overflow-y-auto flex flex-col gap-2 p-2">
       {/* Section 1: 1-Click Presets */}
-      <section className="p-3 bg-[#FFFFFF] rounded-xl border border-[#E2E8F0] shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+      <section className="p-3 bg-[#FFFFFF] rounded-xl border border-[#E5E1D8] shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
         <div className="flex items-center justify-between mb-2">
-          <h2 className="text-[11px] font-bold uppercase tracking-wider text-[#0B1220]">
+          <h2 className="text-[11px] font-bold uppercase tracking-wider text-[#18181B]">
             1-Click Presets
           </h2>
-          <span className="text-[10px] font-mono text-[#64748B]">Keys 1–7</span>
+          <span className="text-[10px] font-mono text-[#78716C]">Keys 1–7</span>
         </div>
 
         <div className="grid grid-cols-2 gap-1.5">
@@ -108,8 +108,8 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 title={p.description}
                 className={`text-left px-2.5 py-2 rounded-lg border transition-all flex items-center justify-between gap-1 ${
                   active
-                    ? 'bg-gradient-to-r from-[#2563EB] to-[#4F46E5] text-white border-transparent shadow-[0_2px_8px_rgba(37,99,235,0.28)]'
-                    : 'bg-[#F8FAFC] hover:bg-[#EFF6FF]/70 hover:border-[#BFDBFE] text-[#0B1220] border-[#E2E8F0]'
+                    ? 'bg-[#18181B] text-white border-transparent shadow-[0_2px_8px_rgba(24,24,27,0.16)]'
+                    : 'bg-[#FAF9F6] hover:bg-[#ECFDF5]/70 hover:border-[#A7F3D0] text-[#18181B] border-[#E5E1D8]'
                 }`}
               >
                 <span className="text-xs font-semibold truncate">{p.shortLabel}</span>
@@ -117,8 +117,8 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                   <kbd
                     className={`px-1 py-0.5 rounded text-[10px] font-mono shrink-0 ${
                       active
-                        ? 'bg-[#1D4ED8] text-white'
-                        : 'bg-[#FFFFFF] text-[#475569] border border-[#E2E8F0]'
+                        ? 'bg-[#27272A] text-white'
+                        : 'bg-[#FFFFFF] text-[#57534E] border border-[#E5E1D8]'
                     }`}
                   >
                     {p.shortcut}
@@ -131,12 +131,12 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
 
         {/* Passport Size Toggle (35x45mm vs US 2x2in) */}
         {(preset === 'passport-8up-4x6' || preset === 'passport-bg-4x6') && (
-          <div className="mt-2.5 p-2 rounded-md bg-[#F8FAFC] border border-[#E2E8F0]">
+          <div className="mt-2.5 p-2 rounded-md bg-[#FAF9F6] border border-[#E5E1D8]">
             <div className="flex items-center justify-between mb-1.5">
-              <span className="text-[11px] font-semibold text-[#0F172A]">
+              <span className="text-[11px] font-semibold text-[#18181B]">
                 Passport Size Standard
               </span>
-              <span className="text-[10px] text-[#475569]">
+              <span className="text-[10px] text-[#57534E]">
                 {sheet.passportSize === '2x2in' ? 'Auto 5×7" 6-up' : '4×6" 8-up'}
               </span>
             </div>
@@ -150,8 +150,8 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                     onClick={() => onChangePassportSize(sz)}
                     className={`py-1 px-2 rounded text-[11px] font-semibold border transition-colors ${
                       active
-                        ? 'bg-[#EFF6FF] border-[#2563EB] text-[#1D4ED8]'
-                        : 'bg-[#FFFFFF] border-[#E2E8F0] text-[#475569] hover:bg-[#F1F5F9]'
+                        ? 'bg-[#ECFDF5] border-[#18181B] text-[#065F46]'
+                        : 'bg-[#FFFFFF] border-[#E5E1D8] text-[#57534E] hover:bg-[#F4F2EC]'
                     }`}
                   >
                     {sz === '35x45mm' ? '35×45 mm (8-up)' : 'US 2×2 in (6-up)'}
@@ -160,12 +160,12 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
               })}
             </div>
             {sheet.passportSize === '2x2in' && (
-              <div className="mt-1.5 flex items-center gap-1 text-[10px] text-[#475569]">
+              <div className="mt-1.5 flex items-center gap-1 text-[10px] text-[#57534E]">
                 <span>Need 8-up? Switch Paper to</span>
                 <button
                   type="button"
                   onClick={() => onUpdateSheet({ paper: 'A4', copies: 8 })}
-                  className="text-[#2563EB] font-semibold hover:underline"
+                  className="text-[#18181B] font-semibold hover:underline"
                 >
                   A4
                 </button>
@@ -173,7 +173,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 <button
                   type="button"
                   onClick={() => onUpdateSheet({ paper: 'Letter', copies: 8 })}
-                  className="text-[#2563EB] font-semibold hover:underline"
+                  className="text-[#18181B] font-semibold hover:underline"
                 >
                   Letter
                 </button>
@@ -181,8 +181,8 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
             )}
 
             {/* 1-Click Passport Background Quick Pills */}
-            <div className="mt-2 pt-2 border-t border-[#E2E8F0]">
-              <span className="block text-[10px] font-semibold text-[#475569] mb-1">
+            <div className="mt-2 pt-2 border-t border-[#E5E1D8]">
+              <span className="block text-[10px] font-semibold text-[#57534E] mb-1">
                 Background Color
               </span>
               <div className="grid grid-cols-4 gap-1">
@@ -202,8 +202,8 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                       onClick={() => onUpdateRecipe({ aiBgReplace: bg.id }, true)}
                       className={`py-1 rounded text-[10px] font-semibold border transition-colors ${
                         active
-                          ? 'bg-[#2563EB] text-white border-[#2563EB]'
-                          : 'bg-[#FFFFFF] text-[#475569] border-[#E2E8F0] hover:bg-[#F1F5F9]'
+                          ? 'bg-[#18181B] text-white border-[#18181B]'
+                          : 'bg-[#FFFFFF] text-[#57534E] border-[#E5E1D8] hover:bg-[#F4F2EC]'
                       }`}
                     >
                       {bg.label}
@@ -214,8 +214,8 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
             </div>
 
             {/* 1-Click Formal Attire Quick Pills */}
-            <div className="mt-2 pt-2 border-t border-[#E2E8F0]">
-              <span className="block text-[10px] font-semibold text-[#475569] mb-1">
+            <div className="mt-2 pt-2 border-t border-[#E5E1D8]">
+              <span className="block text-[10px] font-semibold text-[#57534E] mb-1">
                 Formal Attire
               </span>
               <div className="grid grid-cols-4 gap-1">
@@ -235,8 +235,8 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                       onClick={() => onUpdateRecipe({ formalAttire: att.id }, true)}
                       className={`py-1 px-0.5 rounded text-[10px] font-semibold border transition-colors ${
                         active
-                          ? 'bg-[#2563EB] text-white border-[#2563EB]'
-                          : 'bg-[#FFFFFF] text-[#475569] border-[#E2E8F0] hover:bg-[#F1F5F9]'
+                          ? 'bg-[#18181B] text-white border-[#18181B]'
+                          : 'bg-[#FFFFFF] text-[#57534E] border-[#E5E1D8] hover:bg-[#F4F2EC]'
                       }`}
                     >
                       {att.label}
@@ -260,12 +260,12 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
           const updateCollage = (patch: Partial<CollageOptions>) =>
             onUpdateSheet({ collage: { ...collage, ...patch } });
           return (
-            <div className="mt-2.5 p-2.5 rounded-md bg-[#F8FAFC] border border-[#E2E8F0] space-y-2.5">
+            <div className="mt-2.5 p-2.5 rounded-md bg-[#FAF9F6] border border-[#E5E1D8] space-y-2.5">
               <div className="flex items-center justify-between">
-                <span className="text-[11px] font-semibold text-[#0F172A]">
+                <span className="text-[11px] font-semibold text-[#18181B]">
                   Collage Template
                 </span>
-                <span className="text-[10px] font-mono text-[#475569]">
+                <span className="text-[10px] font-mono text-[#57534E]">
                   {COLLAGE_TEMPLATES.find((t) => t.id === collage.template)?.cellCount ?? 4} photos
                 </span>
               </div>
@@ -280,8 +280,8 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                       onClick={() => updateCollage({ template: tpl.id })}
                       className={`py-1 px-1 rounded text-[10px] font-semibold border transition-colors ${
                         active
-                          ? 'bg-[#2563EB] text-white border-[#2563EB]'
-                          : 'bg-[#FFFFFF] text-[#475569] border-[#E2E8F0] hover:bg-[#F1F5F9]'
+                          ? 'bg-[#18181B] text-white border-[#18181B]'
+                          : 'bg-[#FFFFFF] text-[#57534E] border-[#E5E1D8] hover:bg-[#F4F2EC]'
                       }`}
                     >
                       {tpl.label}
@@ -290,12 +290,12 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 })}
               </div>
 
-              <div className="grid grid-cols-2 gap-1.5 pt-1 border-t border-[#E2E8F0]">
+              <div className="grid grid-cols-2 gap-1.5 pt-1 border-t border-[#E5E1D8]">
                 <div>
-                  <span className="block text-[10px] font-semibold text-[#475569] mb-1">
+                  <span className="block text-[10px] font-semibold text-[#57534E] mb-1">
                     Orientation
                   </span>
-                  <div className="grid grid-cols-2 gap-0.5 bg-[#FFFFFF] p-0.5 rounded border border-[#E2E8F0]">
+                  <div className="grid grid-cols-2 gap-0.5 bg-[#FFFFFF] p-0.5 rounded border border-[#E5E1D8]">
                     {(['portrait', 'landscape'] as const).map((ori) => (
                       <button
                         key={ori}
@@ -303,8 +303,8 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                         onClick={() => updateCollage({ orientation: ori })}
                         className={`py-1 rounded text-[10px] font-semibold capitalize transition-colors ${
                           collage.orientation === ori
-                            ? 'bg-[#2563EB] text-white'
-                            : 'text-[#475569] hover:bg-[#F1F5F9]'
+                            ? 'bg-[#18181B] text-white'
+                            : 'text-[#57534E] hover:bg-[#F4F2EC]'
                         }`}
                       >
                         {ori === 'portrait' ? 'Portrait' : 'Land.'}
@@ -314,10 +314,10 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 </div>
 
                 <div>
-                  <span className="block text-[10px] font-semibold text-[#475569] mb-1">
+                  <span className="block text-[10px] font-semibold text-[#57534E] mb-1">
                     Photo Fit
                   </span>
-                  <div className="grid grid-cols-2 gap-0.5 bg-[#FFFFFF] p-0.5 rounded border border-[#E2E8F0]">
+                  <div className="grid grid-cols-2 gap-0.5 bg-[#FFFFFF] p-0.5 rounded border border-[#E5E1D8]">
                     {(['fit', 'fill'] as const).map((fm) => (
                       <button
                         key={fm}
@@ -325,8 +325,8 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                         onClick={() => updateCollage({ fitMode: fm })}
                         className={`py-1 rounded text-[10px] font-semibold capitalize transition-colors ${
                           collage.fitMode === fm
-                            ? 'bg-[#2563EB] text-white'
-                            : 'text-[#475569] hover:bg-[#F1F5F9]'
+                            ? 'bg-[#18181B] text-white'
+                            : 'text-[#57534E] hover:bg-[#F4F2EC]'
                         }`}
                       >
                         {fm}
@@ -338,8 +338,8 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
 
               <div>
                 <div className="flex items-center justify-between text-[10px] mb-1">
-                  <span className="font-semibold text-[#475569]">Gap</span>
-                  <span className="font-mono text-[#0F172A]">{collage.gapMm} mm</span>
+                  <span className="font-semibold text-[#57534E]">Gap</span>
+                  <span className="font-mono text-[#18181B]">{collage.gapMm} mm</span>
                 </div>
                 <input
                   type="range"
@@ -353,7 +353,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
               </div>
 
               <div>
-                <span className="block text-[10px] font-semibold text-[#475569] mb-1">
+                <span className="block text-[10px] font-semibold text-[#57534E] mb-1">
                   Background
                 </span>
                 <div className="grid grid-cols-3 gap-1">
@@ -372,12 +372,12 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                         onClick={() => updateCollage({ bgColor: bg.value })}
                         className={`inline-flex items-center justify-center gap-1 py-1 px-1 rounded text-[10px] font-semibold border transition-colors ${
                           active
-                            ? 'bg-[#EFF6FF] border-[#2563EB] text-[#1D4ED8]'
-                            : 'bg-[#FFFFFF] border-[#E2E8F0] text-[#475569] hover:bg-[#F1F5F9]'
+                            ? 'bg-[#ECFDF5] border-[#18181B] text-[#065F46]'
+                            : 'bg-[#FFFFFF] border-[#E5E1D8] text-[#57534E] hover:bg-[#F4F2EC]'
                         }`}
                       >
                         <span
-                          className="w-2.5 h-2.5 rounded-full border border-[#CBD5E1] shrink-0"
+                          className="w-2.5 h-2.5 rounded-full border border-[#D6D1C7] shrink-0"
                           style={{ backgroundColor: bg.value }}
                         />
                         <span className="truncate">{bg.label}</span>
@@ -395,8 +395,8 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
           preset === 'aadhaar-pan-a4' ||
           preset === 'id-fb-a4' ||
           preset === 'id-fb-4x6') && (
-          <label className="mt-2.5 p-2 rounded-md bg-[#EFF6FF] border border-[#BFDBFE] flex items-center justify-between gap-2 cursor-pointer">
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#1D4ED8]">
+          <label className="mt-2.5 p-2 rounded-md bg-[#ECFDF5] border border-[#A7F3D0] flex items-center justify-between gap-2 cursor-pointer">
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#065F46]">
               <CreditCard className="w-3.5 h-3.5 shrink-0" />
               <span>Aadhaar Card Only (CR80)</span>
             </span>
@@ -404,22 +404,22 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
               type="checkbox"
               checked={Boolean(recipe.aadhaarCutoutOnly)}
               onChange={(e) => onToggleAadhaarCutout(e.target.checked)}
-              className="rounded border-[#93C5FD] text-[#2563EB] focus:ring-[#2563EB]"
+              className="rounded border-[#93C5FD] text-[#18181B] focus:ring-[#18181B]"
             />
           </label>
         )}
       </section>
 
       {/* Section 2: Quick Adjust & Cloud AI */}
-      <section className="p-3 space-y-3 bg-[#FFFFFF] rounded-xl border border-[#E2E8F0] shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+      <section className="p-3 space-y-3 bg-[#FFFFFF] rounded-xl border border-[#E5E1D8] shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
         <div className="flex items-center justify-between">
-          <h2 className="text-xs font-bold uppercase tracking-wider text-[#0F172A]">
+          <h2 className="text-xs font-bold uppercase tracking-wider text-[#18181B]">
             Quick Adjust & Cloud AI
           </h2>
           <button
             type="button"
             onClick={onResetAdjustments}
-            className="inline-flex items-center gap-1 text-[11px] font-medium text-[#475569] hover:text-[#0F172A]"
+            className="inline-flex items-center gap-1 text-[11px] font-medium text-[#57534E] hover:text-[#18181B]"
           >
             <RotateCcw className="w-3 h-3" />
             <span>Reset</span>
@@ -427,14 +427,14 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
         </div>
 
         {/* Sliders */}
-        <div className="space-y-2 bg-[#FFFFFF] border border-[#E2E8F0] rounded-lg p-2.5">
+        <div className="space-y-2 bg-[#FFFFFF] border border-[#E5E1D8] rounded-lg p-2.5">
           {SLIDERS.map(({ key, label, min, max }) => {
             const val = recipe[key];
             return (
               <div key={key} className="space-y-1">
                 <div className="flex items-center justify-between text-[11px]">
-                  <span className="font-medium text-[#0F172A]">{label}</span>
-                  <span className="font-mono text-[#475569] w-9 text-right">
+                  <span className="font-medium text-[#18181B]">{label}</span>
+                  <span className="font-mono text-[#57534E] w-9 text-right">
                     {val > 0 && min < 0 ? `+${val}` : val}
                   </span>
                 </div>
@@ -465,10 +465,10 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
 
         {/* Output Mode */}
         <div>
-          <label className="block text-[11px] font-semibold text-[#0F172A] mb-1">
+          <label className="block text-[11px] font-semibold text-[#18181B] mb-1">
             Output Color Mode
           </label>
-          <div className="grid grid-cols-3 gap-1 bg-[#FFFFFF] p-1 rounded-md border border-[#E2E8F0]">
+          <div className="grid grid-cols-3 gap-1 bg-[#FFFFFF] p-1 rounded-md border border-[#E5E1D8]">
             {(
               [
                 { id: 'color-preserve', label: 'Color' },
@@ -484,8 +484,8 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                   onClick={() => onUpdateRecipe({ docMode: opt.id }, true)}
                   className={`py-1 px-1.5 rounded text-[11px] font-semibold transition-colors ${
                     active
-                      ? 'bg-[#2563EB] text-white'
-                      : 'text-[#475569] hover:bg-[#F1F5F9]'
+                      ? 'bg-[#18181B] text-white'
+                      : 'text-[#57534E] hover:bg-[#F4F2EC]'
                   }`}
                 >
                   {opt.label}
@@ -496,9 +496,9 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
         </div>
 
         {/* Cloud AI Toggles */}
-        <div className="bg-[#FFFFFF] border border-[#E2E8F0] rounded-lg p-2.5 space-y-2">
-          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#0F172A]">
-            <Sparkles className="w-3.5 h-3.5 text-[#2563EB]" />
+        <div className="bg-[#FFFFFF] border border-[#E5E1D8] rounded-lg p-2.5 space-y-2">
+          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#18181B]">
+            <Sparkles className="w-3.5 h-3.5 text-[#18181B]" />
             <span>Cloud AI Controls</span>
           </div>
 
@@ -508,8 +508,8 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
               onClick={() => onUpdateRecipe({ aiEnhance: !recipe.aiEnhance }, true)}
               className={`px-2 py-1.5 rounded border text-[11px] font-semibold flex items-center justify-between ${
                 recipe.aiEnhance
-                  ? 'bg-[#EFF6FF] border-[#2563EB] text-[#1D4ED8]'
-                  : 'bg-[#F8FAFC] border-[#E2E8F0] text-[#475569]'
+                  ? 'bg-[#ECFDF5] border-[#18181B] text-[#065F46]'
+                  : 'bg-[#FAF9F6] border-[#E5E1D8] text-[#57534E]'
               }`}
             >
               <span>AI Enhance</span>
@@ -521,10 +521,10 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
               onClick={() => onUpdateRecipe({ aiUpscale: !recipe.aiUpscale }, true)}
               className={`px-2 py-1.5 rounded border text-[11px] font-semibold flex items-center justify-between ${
                 recipe.aiUpscale
-                  ? 'bg-[#EFF6FF] border-[#2563EB] text-[#1D4ED8]'
+                  ? 'bg-[#ECFDF5] border-[#18181B] text-[#065F46]'
                   : isLowDpi
                     ? 'bg-[#FFFBEB] border-[#F59E0B] text-[#B45309]'
-                    : 'bg-[#F8FAFC] border-[#E2E8F0] text-[#475569]'
+                    : 'bg-[#FAF9F6] border-[#E5E1D8] text-[#57534E]'
               }`}
             >
               <span>AI Upscale</span>
@@ -533,7 +533,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
           </div>
 
           <div>
-            <label className="block text-[11px] font-medium text-[#475569] mb-1">
+            <label className="block text-[11px] font-medium text-[#57534E] mb-1">
               AI Background Replace
             </label>
             <div className="grid grid-cols-4 gap-1">
@@ -553,8 +553,8 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                     onClick={() => onUpdateRecipe({ aiBgReplace: bg.id }, true)}
                     className={`py-1 rounded text-[10px] font-semibold border transition-colors ${
                       active
-                        ? 'bg-[#2563EB] text-white border-[#2563EB]'
-                        : 'bg-[#F8FAFC] text-[#475569] border-[#E2E8F0] hover:bg-[#F1F5F9]'
+                        ? 'bg-[#18181B] text-white border-[#18181B]'
+                        : 'bg-[#FAF9F6] text-[#57534E] border-[#E5E1D8] hover:bg-[#F4F2EC]'
                     }`}
                   >
                     {bg.label}
@@ -565,7 +565,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
           </div>
 
           <div>
-            <label className="block text-[11px] font-medium text-[#475569] mb-1">
+            <label className="block text-[11px] font-medium text-[#57534E] mb-1">
               Watermark Stamp
             </label>
             <div className="grid grid-cols-4 gap-1">
@@ -585,8 +585,8 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                     onClick={() => onUpdateRecipe({ watermark: wm.id }, true)}
                     className={`py-1 rounded text-[10px] font-semibold border transition-colors ${
                       active
-                        ? 'bg-[#2563EB] text-white border-[#2563EB]'
-                        : 'bg-[#F8FAFC] text-[#475569] border-[#E2E8F0] hover:bg-[#F1F5F9]'
+                        ? 'bg-[#18181B] text-white border-[#18181B]'
+                        : 'bg-[#FAF9F6] text-[#57534E] border-[#E5E1D8] hover:bg-[#F4F2EC]'
                     }`}
                   >
                     {wm.label}
@@ -610,7 +610,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
             type="button"
             disabled={!hasItem}
             onClick={onApplyManualProcess}
-            className="w-full py-1.5 rounded-md bg-[#EFF6FF] hover:bg-[#DBEAFE] text-[#1D4ED8] border border-[#BFDBFE] text-xs font-semibold disabled:opacity-45"
+            className="w-full py-1.5 rounded-md bg-[#ECFDF5] hover:bg-[#D1FAE5] text-[#065F46] border border-[#A7F3D0] text-xs font-semibold disabled:opacity-45"
           >
             Apply to Cloud AI
           </button>
@@ -618,22 +618,22 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
       </section>
 
       {/* Section 3: Sheet Layout Controls */}
-      <section className="p-3 space-y-2.5 bg-[#FFFFFF] rounded-xl border border-[#E2E8F0] shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-        <h2 className="text-xs font-bold uppercase tracking-wider text-[#0F172A]">
+      <section className="p-3 space-y-2.5 bg-[#FFFFFF] rounded-xl border border-[#E5E1D8] shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+        <h2 className="text-xs font-bold uppercase tracking-wider text-[#18181B]">
           Sheet Layout (300 DPI)
         </h2>
 
         {/* Page Alignment (Auto / Single / Side-by-Side / Up & Down) */}
         <div className="space-y-1.5">
           <div className="flex items-center justify-between">
-            <label className="text-[11px] font-medium text-[#475569]">
+            <label className="text-[11px] font-medium text-[#57534E]">
               Page Alignment
             </label>
             {itemCount >= 2 && (
               <button
                 type="button"
                 onClick={onSwapFrontBack}
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#F8FAFC] hover:bg-[#EFF6FF] border border-[#E2E8F0] hover:border-[#BFDBFE] text-[10px] font-semibold text-[#1D4ED8] transition-colors"
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#FAF9F6] hover:bg-[#ECFDF5] border border-[#E5E1D8] hover:border-[#A7F3D0] text-[10px] font-semibold text-[#065F46] transition-colors"
                 title="Swap Front and Back slots"
               >
                 <ArrowUpDown className="w-3 h-3" />
@@ -641,7 +641,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
               </button>
             )}
           </div>
-          <div className="grid grid-cols-4 gap-1 bg-[#F8FAFC] p-0.5 rounded-md border border-[#E2E8F0]">
+          <div className="grid grid-cols-4 gap-1 bg-[#FAF9F6] p-0.5 rounded-md border border-[#E5E1D8]">
             {(
               [
                 { id: 'auto', label: 'Auto' },
@@ -660,8 +660,8 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                   onClick={() => onUpdateSheet({ pageLayout: opt.id })}
                   className={`py-1 px-1 rounded text-[10px] font-semibold transition-colors whitespace-nowrap ${
                     active
-                      ? 'bg-[#FFFFFF] text-[#2563EB] shadow-sm border border-[#E2E8F0]'
-                      : 'text-[#475569] hover:text-[#0F172A]'
+                      ? 'bg-[#FFFFFF] text-[#18181B] shadow-sm border border-[#E5E1D8]'
+                      : 'text-[#57534E] hover:text-[#18181B]'
                   }`}
                 >
                   {opt.label}
@@ -673,13 +673,13 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
 
         <div className="grid grid-cols-2 gap-2">
           <div>
-            <label className="block text-[11px] font-medium text-[#475569] mb-1">
+            <label className="block text-[11px] font-medium text-[#57534E] mb-1">
               Paper Size
             </label>
             <select
               value={sheet.paper}
               onChange={(e) => onUpdateSheet({ paper: e.target.value as PaperSize })}
-              className="w-full rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-2 py-1.5 text-xs font-semibold text-[#0F172A] focus:outline-none focus:border-[#2563EB]"
+              className="w-full rounded-md border border-[#E5E1D8] bg-[#FAF9F6] px-2 py-1.5 text-xs font-semibold text-[#18181B] focus:outline-none focus:border-[#18181B]"
             >
               <option value="A4">A4 (210×297mm)</option>
               <option value="4x6">4×6 in</option>
@@ -689,7 +689,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
           </div>
 
           <div>
-            <label className="block text-[11px] font-medium text-[#475569] mb-1">
+            <label className="block text-[11px] font-medium text-[#57534E] mb-1">
               Copies (N-up)
             </label>
             <select
@@ -697,7 +697,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
               onChange={(e) =>
                 onUpdateSheet({ copies: Number(e.target.value) as SheetConfig['copies'] })
               }
-              className="w-full rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-2 py-1.5 text-xs font-semibold text-[#0F172A] focus:outline-none focus:border-[#2563EB]"
+              className="w-full rounded-md border border-[#E5E1D8] bg-[#FAF9F6] px-2 py-1.5 text-xs font-semibold text-[#18181B] focus:outline-none focus:border-[#18181B]"
             >
               {[1, 2, 4, 6, 8, 9].map((n) => (
                 <option key={n} value={n}>
@@ -711,8 +711,8 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
         <div className="grid grid-cols-2 gap-2">
           <div>
             <div className="flex items-center justify-between text-[11px] mb-1">
-              <span className="text-[#475569] font-medium">Margin</span>
-              <span className="font-mono text-[#0F172A]">{sheet.marginMm} mm</span>
+              <span className="text-[#57534E] font-medium">Margin</span>
+              <span className="font-mono text-[#18181B]">{sheet.marginMm} mm</span>
             </div>
             <input
               type="range"
@@ -727,8 +727,8 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
 
           <div>
             <div className="flex items-center justify-between text-[11px] mb-1">
-              <span className="text-[#475569] font-medium">Bleed</span>
-              <span className="font-mono text-[#0F172A]">{sheet.bleedMm} mm</span>
+              <span className="text-[#57534E] font-medium">Bleed</span>
+              <span className="font-mono text-[#18181B]">{sheet.bleedMm} mm</span>
             </div>
             <input
               type="range"
@@ -743,39 +743,39 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 pt-1">
-          <label className="inline-flex items-center gap-1.5 text-xs text-[#0F172A] cursor-pointer">
+          <label className="inline-flex items-center gap-1.5 text-xs text-[#18181B] cursor-pointer">
             <input
               type="checkbox"
               checked={sheet.cutMarks}
               onChange={(e) => onUpdateSheet({ cutMarks: e.target.checked })}
-              className="rounded border-[#CBD5E1] text-[#2563EB] focus:ring-[#2563EB]"
+              className="rounded border-[#D6D1C7] text-[#18181B] focus:ring-[#18181B]"
             />
             <span>Cut Marks</span>
           </label>
 
-          <label className="inline-flex items-center gap-1.5 text-xs text-[#0F172A] cursor-pointer">
+          <label className="inline-flex items-center gap-1.5 text-xs text-[#18181B] cursor-pointer">
             <input
               type="checkbox"
               checked={sheet.borderless}
               onChange={(e) => onUpdateSheet({ borderless: e.target.checked })}
-              className="rounded border-[#CBD5E1] text-[#2563EB] focus:ring-[#2563EB]"
+              className="rounded border-[#D6D1C7] text-[#18181B] focus:ring-[#18181B]"
             />
             <span>Borderless</span>
           </label>
 
           {itemCount >= 2 && (
-            <label className="inline-flex items-center gap-1.5 text-xs text-[#0F172A] cursor-pointer">
+            <label className="inline-flex items-center gap-1.5 text-xs text-[#18181B] cursor-pointer">
               <input
                 type="checkbox"
                 checked={Boolean(sheet.pack2UpPerSheet)}
                 onChange={(e) => onUpdateSheet({ pack2UpPerSheet: e.target.checked })}
-                className="rounded border-[#CBD5E1] text-[#2563EB] focus:ring-[#2563EB]"
+                className="rounded border-[#D6D1C7] text-[#18181B] focus:ring-[#18181B]"
               />
               <span>2 Pages / Sheet</span>
             </label>
           )}
 
-          <div className="ml-auto inline-flex rounded border border-[#E2E8F0] bg-[#F8FAFC] p-0.5">
+          <div className="ml-auto inline-flex rounded border border-[#E5E1D8] bg-[#FAF9F6] p-0.5">
             {(['fit', 'fill'] as const).map((fm) => (
               <button
                 key={fm}
@@ -783,8 +783,8 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 onClick={() => onUpdateSheet({ fitMode: fm })}
                 className={`px-2 py-0.5 text-[11px] font-semibold rounded capitalize ${
                   sheet.fitMode === fm
-                    ? 'bg-[#FFFFFF] text-[#2563EB] shadow-sm'
-                    : 'text-[#475569]'
+                    ? 'bg-[#FFFFFF] text-[#18181B] shadow-sm'
+                    : 'text-[#57534E]'
                 }`}
               >
                 {fm}
@@ -795,16 +795,16 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
       </section>
 
       {/* Section 4: Portal Ready (KB) Optimizer */}
-      <section className="p-3 space-y-2 bg-[#FFFFFF] rounded-xl border border-[#E2E8F0] shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+      <section className="p-3 space-y-2 bg-[#FFFFFF] rounded-xl border border-[#E5E1D8] shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
         <div className="flex items-center justify-between">
-          <h2 className="text-xs font-bold uppercase tracking-wider text-[#0F172A]">
+          <h2 className="text-xs font-bold uppercase tracking-wider text-[#18181B]">
             Portal Ready (KB)
           </h2>
           {portalExporting && (
-            <Loader2 className="w-3.5 h-3.5 text-[#2563EB] animate-spin" />
+            <Loader2 className="w-3.5 h-3.5 text-[#18181B] animate-spin" />
           )}
         </div>
-        <p className="text-[10px] text-[#475569]">
+        <p className="text-[10px] text-[#57534E]">
           1-click compressed JPEG for govt/exam forms
         </p>
         <div className="flex flex-wrap gap-1.5">
@@ -814,9 +814,9 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
               type="button"
               disabled={!hasItem || portalExporting}
               onClick={() => onPortalExport(opt)}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[#E2E8F0] bg-[#FFFFFF] hover:bg-[#EFF6FF] hover:border-[#BFDBFE] text-[11px] font-semibold text-[#0F172A] hover:text-[#1D4ED8] transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[#E5E1D8] bg-[#FFFFFF] hover:bg-[#ECFDF5] hover:border-[#A7F3D0] text-[11px] font-semibold text-[#18181B] hover:text-[#065F46] transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
             >
-              <FileDown className="w-3 h-3 text-[#2563EB]" />
+              <FileDown className="w-3 h-3 text-[#18181B]" />
               <span>{opt.label}</span>
             </button>
           ))}

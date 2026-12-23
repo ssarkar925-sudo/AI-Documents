@@ -4,25 +4,39 @@
 
 :root {
   color-scheme: light only;
+  --studio-desk: #F4F2EC;
+  --studio-panel: #FAF9F6;
+  --studio-paper: #FFFFFF;
+  --studio-line: #E5E1D8;
+  --studio-ink: #18181B;
+  --studio-muted: #57534E;
+  --studio-subtle: #78716C;
+  --studio-emerald: #059669;
+  --studio-amber: #D97706;
+  --studio-crimson: #B91C1C;
 }
 
 html,
 body,
 #root {
   height: 100%;
-  background-color: #EEF2F6;
-  color: #0B1220;
-  font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+  background-color: var(--studio-desk);
+  color: var(--studio-ink);
+  font-family: 'Plus Jakarta Sans', 'Segoe UI', system-ui, -apple-system, sans-serif;
 }
 
-/* Architectural dot-grid studio desk behind white documents & glossy photos */
+/* Warm alabaster architectural dot-grid editing desk */
 .studio-canvas-bg {
-  background-color: #E9EEF5;
-  background-image: radial-gradient(rgba(15, 23, 42, 0.08) 1px, transparent 1px);
-  background-size: 18px 18px;
+  background-color: #F4F2EC;
+  background-image: radial-gradient(rgba(24, 24, 27, 0.09) 1px, transparent 1px);
+  background-size: 20px 20px;
 }
 
-/* Crisp light-only custom scrollbars */
+.font-editorial {
+  font-family: 'Fraunces', Georgia, serif;
+}
+
+/* Crisp warm-stone scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -33,53 +47,54 @@ body,
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #CBD5E1;
+  background: #D6D1C7;
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #94A3B8;
+  background: #A8A29E;
 }
 
-/* Refined cobalt-indigo range slider */
+/* Tactile charcoal editorial slider */
 input[type='range'].studio-slider {
   -webkit-appearance: none;
   appearance: none;
-  height: 5px;
+  height: 4px;
   border-radius: 9999px;
-  background: #DCE3EC;
+  background: #E5E1D8;
   outline: none;
   transition: background 120ms ease;
 }
 
 input[type='range'].studio-slider:hover {
-  background: #CBD5E1;
+  background: #D6D1C7;
 }
 
 input[type='range'].studio-slider::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  width: 15px;
-  height: 15px;
+  width: 14px;
+  height: 14px;
   border-radius: 9999px;
-  background: linear-gradient(135deg, #2563EB, #4F46E5);
+  background: #18181B;
   border: 2px solid #FFFFFF;
-  box-shadow: 0 1px 4px rgba(37, 99, 235, 0.35), 0 1px 2px rgba(15, 23, 42, 0.15);
+  box-shadow: 0 1px 4px rgba(24, 24, 27, 0.28);
   cursor: pointer;
-  transition: transform 120ms ease;
+  transition: transform 120ms ease, background 120ms ease;
 }
 
 input[type='range'].studio-slider::-webkit-slider-thumb:hover {
-  transform: scale(1.1);
+  transform: scale(1.12);
+  background: #059669;
 }
 
 input[type='range'].studio-slider::-moz-range-thumb {
-  width: 15px;
-  height: 15px;
+  width: 14px;
+  height: 14px;
   border-radius: 9999px;
-  background: linear-gradient(135deg, #2563EB, #4F46E5);
+  background: #18181B;
   border: 2px solid #FFFFFF;
-  box-shadow: 0 1px 4px rgba(37, 99, 235, 0.35), 0 1px 2px rgba(15, 23, 42, 0.15);
+  box-shadow: 0 1px 4px rgba(24, 24, 27, 0.28);
   cursor: pointer;
 }
 

@@ -266,7 +266,7 @@ function buildAuthedMediaUrl(rawUrl: string, token?: string, cacheBust?: number)
 }
 
 function renderPresetIcon(icon: (typeof CUSTOMER_PRESETS)[number]['icon'], active: boolean) {
-  const cls = `w-4 h-4 ${active ? 'text-[#2563EB]' : 'text-[#475569]'}`;
+  const cls = `w-4 h-4 ${active ? 'text-[#18181B]' : 'text-[#57534E]'}`;
   switch (icon) {
     case 'doc':
       return <FileText className={cls} />;
@@ -730,16 +730,16 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
   const canGoNext = items.length > 0;
 
   return (
-    <div className="min-h-screen bg-[#F1F5F9] text-[#0F172A] flex flex-col items-center px-3 py-4 sm:py-6">
-      <div className="w-full max-w-lg bg-[#FFFFFF] border border-[#E2E8F0] rounded-2xl shadow-sm overflow-hidden flex flex-col">
+    <div className="min-h-screen bg-[#F4F2EC] text-[#18181B] flex flex-col items-center px-3 py-4 sm:py-6">
+      <div className="w-full max-w-lg bg-[#FFFFFF] border border-[#E5E1D8] rounded-2xl shadow-sm overflow-hidden flex flex-col">
         {/* Header */}
-        <header className="px-4 py-3.5 border-b border-[#E2E8F0] bg-[#F8FAFC] flex items-center justify-between gap-2">
+        <header className="px-4 py-3.5 border-b border-[#E5E1D8] bg-[#FAF9F6] flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-[#2563EB] text-white flex items-center justify-center shrink-0 shadow-xs">
+            <div className="w-9 h-9 rounded-xl bg-[#18181B] text-white flex items-center justify-center shrink-0 shadow-xs">
               <Printer className="w-5 h-5" />
             </div>
             <div className="min-w-0">
-              <h1 className="text-sm font-bold text-[#0F172A] truncate">{shopName}</h1>
+              <h1 className="text-sm font-bold text-[#18181B] truncate">{shopName}</h1>
               <div className="flex items-center gap-1 text-[11px] text-[#047857] font-medium">
                 <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
                 <span className="truncate">{t.autoDelete}</span>
@@ -748,7 +748,7 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            <div className="inline-flex rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] p-0.5 text-[10px] font-bold">
+            <div className="inline-flex rounded-lg border border-[#E5E1D8] bg-[#FFFFFF] p-0.5 text-[10px] font-bold">
               {(
                 [
                   { id: 'en', label: 'EN' },
@@ -762,8 +762,8 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                   onClick={() => setLang(opt.id)}
                   className={`px-1.5 py-0.5 rounded ${
                     lang === opt.id
-                      ? 'bg-[#2563EB] text-white'
-                      : 'text-[#475569] hover:text-[#0F172A]'
+                      ? 'bg-[#18181B] text-white'
+                      : 'text-[#57534E] hover:text-[#18181B]'
                   }`}
                 >
                   {opt.label}
@@ -771,11 +771,11 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
               ))}
             </div>
             {submittedOrder ? (
-              <span className="text-xs font-mono font-bold px-2.5 py-1 rounded-lg bg-[#EFF6FF] border border-[#BFDBFE] text-[#1D4ED8]">
+              <span className="text-xs font-mono font-bold px-2.5 py-1 rounded-lg bg-[#ECFDF5] border border-[#A7F3D0] text-[#065F46]">
                 Token {submittedOrder.tokenLabel}
               </span>
             ) : activeJobId ? (
-              <span className="text-xs font-mono font-semibold px-2 py-1 rounded-lg bg-[#FFFFFF] border border-[#E2E8F0] text-[#0F172A]">
+              <span className="text-xs font-mono font-semibold px-2 py-1 rounded-lg bg-[#FFFFFF] border border-[#E5E1D8] text-[#18181B]">
                 Job #{activeJobId.slice(0, 6)}
               </span>
             ) : null}
@@ -785,7 +785,7 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                 type="button"
                 onClick={() => void startFreshStandeeOrder()}
                 title="Start New Order"
-                className="px-2 py-1 rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] hover:bg-[#F1F5F9] text-[11px] font-semibold text-[#475569] flex items-center gap-1"
+                className="px-2 py-1 rounded-lg border border-[#E5E1D8] bg-[#FFFFFF] hover:bg-[#F4F2EC] text-[11px] font-semibold text-[#57534E] flex items-center gap-1"
               >
                 <RefreshCw className="w-3 h-3" />
                 <span className="hidden xs:inline">New</span>
@@ -797,9 +797,9 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
         {/* Loading state */}
         {initializing && (
           <div className="px-5 py-16 flex flex-col items-center justify-center gap-3 text-center">
-            <Loader2 className="w-7 h-7 animate-spin text-[#2563EB]" />
-            <p className="text-sm font-semibold text-[#0F172A]">Setting up your print session...</p>
-            <p className="text-xs text-[#64748B]">Private encrypted link · No app needed</p>
+            <Loader2 className="w-7 h-7 animate-spin text-[#18181B]" />
+            <p className="text-sm font-semibold text-[#18181B]">Setting up your print session...</p>
+            <p className="text-xs text-[#78716C]">Private encrypted link · No app needed</p>
           </div>
         )}
 
@@ -812,7 +812,7 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
             <button
               type="button"
               onClick={() => void startFreshStandeeOrder()}
-              className="py-3 px-5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-bold inline-flex items-center gap-2"
+              className="py-3 px-5 rounded-xl bg-[#18181B] hover:bg-[#27272A] text-white text-sm font-bold inline-flex items-center gap-2"
             >
               <RefreshCw className="w-4 h-4" />
               <span>Try Again</span>
@@ -831,67 +831,67 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
               <p className="text-xs font-bold uppercase tracking-wider text-[#047857]">
                 {t.sentTitle}
               </p>
-              <div className="py-4 px-5 mt-2 rounded-2xl bg-[#0F172A] text-white shadow-md">
-                <p className="text-[11px] font-semibold uppercase tracking-widest text-[#94A3B8]">
+              <div className="py-4 px-5 mt-2 rounded-2xl bg-[#18181B] text-white shadow-md">
+                <p className="text-[11px] font-semibold uppercase tracking-widest text-[#A8A29E]">
                   {t.tokenLabel}
                 </p>
                 <p className="text-5xl font-black tracking-tight font-mono mt-1">
                   {submittedOrder.tokenLabel}
                 </p>
-                <p className="text-xs font-medium text-[#CBD5E1] mt-2">
+                <p className="text-xs font-medium text-[#D6D1C7] mt-2">
                   {t.showToken}
                 </p>
               </div>
             </div>
 
-            <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3.5 text-left space-y-2">
+            <div className="rounded-xl border border-[#E5E1D8] bg-[#FAF9F6] p-3.5 text-left space-y-2">
               <div className="flex items-center justify-between text-xs">
-                <span className="text-[#475569] font-medium">{t.estTotal}</span>
-                <span className="text-base font-extrabold text-[#0F172A]">
+                <span className="text-[#57534E] font-medium">{t.estTotal}</span>
+                <span className="text-base font-extrabold text-[#18181B]">
                   {sym}
                   {submittedOrder.estimatedTotal}
                 </span>
               </div>
-              <div className="pt-2 border-t border-[#E2E8F0] flex flex-wrap gap-1.5 text-[11px] font-semibold text-[#334155]">
-                <span className="px-2 py-0.5 rounded-md bg-[#FFFFFF] border border-[#E2E8F0]">
+              <div className="pt-2 border-t border-[#E5E1D8] flex flex-wrap gap-1.5 text-[11px] font-semibold text-[#44403C]">
+                <span className="px-2 py-0.5 rounded-md bg-[#FFFFFF] border border-[#E5E1D8]">
                   {selectedPresetMeta.label}
                 </span>
-                <span className="px-2 py-0.5 rounded-md bg-[#FFFFFF] border border-[#E2E8F0]">
+                <span className="px-2 py-0.5 rounded-md bg-[#FFFFFF] border border-[#E5E1D8]">
                   {submittedOrder.paper}
                 </span>
-                <span className="px-2 py-0.5 rounded-md bg-[#FFFFFF] border border-[#E2E8F0]">
+                <span className="px-2 py-0.5 rounded-md bg-[#FFFFFF] border border-[#E5E1D8]">
                   {submittedOrder.copies} {submittedOrder.copies === 1 ? 'copy' : 'copies'}
                 </span>
-                <span className="px-2 py-0.5 rounded-md bg-[#FFFFFF] border border-[#E2E8F0]">
+                <span className="px-2 py-0.5 rounded-md bg-[#FFFFFF] border border-[#E5E1D8]">
                   {submittedOrder.itemCount} {submittedOrder.itemCount === 1 ? 'file' : 'files'}
                 </span>
               </div>
               {submittedOrder.customerName && (
-                <p className="text-xs text-[#475569]">
-                  Name: <strong className="text-[#0F172A]">{submittedOrder.customerName}</strong>
+                <p className="text-xs text-[#57534E]">
+                  Name: <strong className="text-[#18181B]">{submittedOrder.customerName}</strong>
                 </p>
               )}
               {submittedOrder.note && (
-                <p className="text-xs text-[#475569]">
-                  Note: <span className="text-[#0F172A]">{submittedOrder.note}</span>
+                <p className="text-xs text-[#57534E]">
+                  Note: <span className="text-[#18181B]">{submittedOrder.note}</span>
                 </p>
               )}
             </div>
 
             {upiQr && (
-              <div className="rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] p-3.5 space-y-2.5">
-                <p className="text-xs font-bold text-[#1D4ED8]">{t.scanPayUpi}</p>
-                <div className="mx-auto w-40 h-40 p-2 rounded-lg bg-[#FFFFFF] border border-[#E2E8F0] flex items-center justify-center">
+              <div className="rounded-xl border border-[#A7F3D0] bg-[#ECFDF5] p-3.5 space-y-2.5">
+                <p className="text-xs font-bold text-[#065F46]">{t.scanPayUpi}</p>
+                <div className="mx-auto w-40 h-40 p-2 rounded-lg bg-[#FFFFFF] border border-[#E5E1D8] flex items-center justify-center">
                   <img
                     src={upiQr.qrDataUrl}
                     alt={`UPI QR for ${upiQr.upiId}`}
                     className="w-full h-full object-contain"
                   />
                 </div>
-                <p className="text-[11px] font-mono text-[#334155]">{upiQr.upiId}</p>
+                <p className="text-[11px] font-mono text-[#44403C]">{upiQr.upiId}</p>
                 <a
                   href={upiQr.upiUri}
-                  className="inline-flex items-center justify-center gap-1.5 w-full py-2.5 px-3 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs font-bold"
+                  className="inline-flex items-center justify-center gap-1.5 w-full py-2.5 px-3 rounded-lg bg-[#27272A] hover:bg-[#047857] text-white text-xs font-bold"
                 >
                   <span>{t.openUpiApp}</span>
                 </a>
@@ -899,8 +899,8 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
             )}
 
             {firstImageItem && (
-              <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3 space-y-2 text-left">
-                <p className="text-[11px] font-bold text-[#0F172A]">{t.portalDownload}</p>
+              <div className="rounded-xl border border-[#E5E1D8] bg-[#FAF9F6] p-3 space-y-2 text-left">
+                <p className="text-[11px] font-bold text-[#18181B]">{t.portalDownload}</p>
                 <div className="grid grid-cols-2 gap-2">
                   {([50, 20] as const).map((kb) => (
                     <button
@@ -908,12 +908,12 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                       type="button"
                       disabled={portalBusyKb !== null}
                       onClick={() => void handlePortalDownload(kb)}
-                      className="py-2 px-2.5 rounded-lg bg-[#FFFFFF] border border-[#E2E8F0] hover:border-[#2563EB] text-[11px] font-semibold text-[#0F172A] flex items-center justify-center gap-1 disabled:opacity-50"
+                      className="py-2 px-2.5 rounded-lg bg-[#FFFFFF] border border-[#E5E1D8] hover:border-[#18181B] text-[11px] font-semibold text-[#18181B] flex items-center justify-center gap-1 disabled:opacity-50"
                     >
                       {portalBusyKb === kb ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin text-[#2563EB]" />
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-[#18181B]" />
                       ) : (
-                        <Download className="w-3.5 h-3.5 text-[#2563EB]" />
+                        <Download className="w-3.5 h-3.5 text-[#18181B]" />
                       )}
                       <span>{kb === 20 ? 'Sign <20 KB' : 'Photo <50 KB'}</span>
                     </button>
@@ -938,7 +938,7 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
               onClick={() =>
                 isStandee ? void startFreshStandeeOrder() : resetLocalOrderState()
               }
-              className="w-full py-3.5 px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-bold shadow-sm flex items-center justify-center gap-2"
+              className="w-full py-3.5 px-4 rounded-xl bg-[#18181B] hover:bg-[#27272A] text-white text-sm font-bold shadow-sm flex items-center justify-center gap-2"
             >
               <RefreshCw className="w-4 h-4" />
               <span>{t.startAnother}</span>
@@ -952,7 +952,7 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
             {/* Step Bar */}
             <nav
               aria-label="Order steps"
-              className="px-3 py-2.5 border-b border-[#E2E8F0] bg-[#FFFFFF] grid grid-cols-4 gap-1.5"
+              className="px-3 py-2.5 border-b border-[#E5E1D8] bg-[#FFFFFF] grid grid-cols-4 gap-1.5"
             >
               {(
                 [
@@ -973,19 +973,19 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                     onClick={() => setStep(s.id)}
                     className={`py-1.5 px-1 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 transition-colors ${
                       active
-                        ? 'bg-[#EFF6FF] text-[#1D4ED8] border border-[#BFDBFE]'
+                        ? 'bg-[#ECFDF5] text-[#065F46] border border-[#A7F3D0]'
                         : done
-                          ? 'bg-[#F8FAFC] text-[#047857] border border-[#D1FAE5]'
-                          : 'bg-[#F8FAFC] text-[#64748B] border border-transparent'
+                          ? 'bg-[#FAF9F6] text-[#047857] border border-[#D1FAE5]'
+                          : 'bg-[#FAF9F6] text-[#78716C] border border-transparent'
                     } disabled:opacity-45`}
                   >
                     <span
                       className={`w-4 h-4 rounded-full text-[10px] flex items-center justify-center font-extrabold ${
                         active
-                          ? 'bg-[#2563EB] text-white'
+                          ? 'bg-[#18181B] text-white'
                           : done
                             ? 'bg-[#10B981] text-white'
-                            : 'bg-[#E2E8F0] text-[#475569]'
+                            : 'bg-[#E5E1D8] text-[#57534E]'
                       }`}
                     >
                       {s.id}
@@ -1016,13 +1016,13 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
               {step === 1 && (
                 <div className="space-y-4">
                   <div className="space-y-1">
-                    <h2 className="text-base font-bold text-[#0F172A]">{t.uploadTitle}</h2>
-                    <p className="text-xs text-[#475569]">{t.uploadSub}</p>
+                    <h2 className="text-base font-bold text-[#18181B]">{t.uploadTitle}</h2>
+                    <p className="text-xs text-[#57534E]">{t.uploadSub}</p>
                   </div>
 
                   {/* Optional Tag */}
                   <div>
-                    <label className="block text-xs font-semibold text-[#0F172A] mb-1.5">
+                    <label className="block text-xs font-semibold text-[#18181B] mb-1.5">
                       Tag (Optional)
                     </label>
                     <div className="grid grid-cols-3 gap-2">
@@ -1039,8 +1039,8 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                           onClick={() => setSlot(opt.id)}
                           className={`py-2 px-2 rounded-xl text-xs font-semibold border transition-colors ${
                             slot === opt.id
-                              ? 'bg-[#EFF6FF] border-[#2563EB] text-[#1D4ED8]'
-                              : 'bg-[#F8FAFC] border-[#E2E8F0] text-[#475569]'
+                              ? 'bg-[#ECFDF5] border-[#18181B] text-[#065F46]'
+                              : 'bg-[#FAF9F6] border-[#E5E1D8] text-[#57534E]'
                           }`}
                         >
                           {opt.label}
@@ -1055,7 +1055,7 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                       type="button"
                       disabled={uploading || !activeJobId}
                       onClick={() => fileInputRef.current?.click()}
-                      className="w-full py-3.5 px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-bold text-sm flex items-center justify-center gap-2 shadow-sm disabled:opacity-50"
+                      className="w-full py-3.5 px-4 rounded-xl bg-[#18181B] hover:bg-[#27272A] text-white font-bold text-sm flex items-center justify-center gap-2 shadow-sm disabled:opacity-50"
                     >
                       {uploading ? (
                         <Loader2 className="w-5 h-5 animate-spin" />
@@ -1069,9 +1069,9 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                       type="button"
                       disabled={uploading || !activeJobId}
                       onClick={() => cameraInputRef.current?.click()}
-                      className="w-full py-3 px-4 rounded-xl bg-[#F8FAFC] hover:bg-[#F1F5F9] text-[#0F172A] border border-[#E2E8F0] font-semibold text-sm flex items-center justify-center gap-2 disabled:opacity-50"
+                      className="w-full py-3 px-4 rounded-xl bg-[#FAF9F6] hover:bg-[#F4F2EC] text-[#18181B] border border-[#E5E1D8] font-semibold text-sm flex items-center justify-center gap-2 disabled:opacity-50"
                     >
-                      <Camera className="w-5 h-5 text-[#2563EB]" />
+                      <Camera className="w-5 h-5 text-[#18181B]" />
                       <span>{t.takePhoto}</span>
                     </button>
                   </div>
@@ -1097,7 +1097,7 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                   {items.length > 0 && (
                     <div className="space-y-2 pt-1">
                       <div className="flex items-center justify-between text-xs">
-                        <span className="font-bold text-[#0F172A]">
+                        <span className="font-bold text-[#18181B]">
                           Uploaded ({items.length})
                         </span>
                         <span className="text-[11px] text-[#047857] font-semibold">
@@ -1112,12 +1112,12 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                           return (
                             <div
                               key={item.itemId}
-                              className="relative aspect-square rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] overflow-hidden group"
+                              className="relative aspect-square rounded-xl border border-[#D6D1C7] bg-[#FAF9F6] overflow-hidden group"
                             >
                               {isPdfItem(item) ? (
                                 <div className="w-full h-full flex flex-col items-center justify-center p-2 text-center gap-1">
-                                  <FileText className="w-7 h-7 text-[#2563EB]" />
-                                  <span className="text-[10px] font-semibold text-[#334155] line-clamp-2 break-all">
+                                  <FileText className="w-7 h-7 text-[#18181B]" />
+                                  <span className="text-[10px] font-semibold text-[#44403C] line-clamp-2 break-all">
                                     {item.filename}
                                   </span>
                                 </div>
@@ -1129,12 +1129,12 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                                 />
                               )}
 
-                              <span className="absolute top-1 left-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[#0F172A]/75 text-white text-[9px] font-bold flex items-center justify-center">
+                              <span className="absolute top-1 left-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[#18181B]/75 text-white text-[9px] font-bold flex items-center justify-center">
                                 {idx + 1}
                               </span>
 
                               {item.slot && (
-                                <span className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded bg-[#2563EB]/90 text-white text-[9px] font-bold uppercase">
+                                <span className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded bg-[#18181B]/90 text-white text-[9px] font-bold uppercase">
                                   {item.slot}
                                 </span>
                               )}
@@ -1144,7 +1144,7 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                                 disabled={isRemoving}
                                 onClick={() => void handleDeleteItem(item.itemId)}
                                 aria-label={`Remove ${item.filename}`}
-                                className="absolute top-1 right-1 w-6 h-6 rounded-full bg-[#FFFFFF]/95 border border-[#CBD5E1] text-[#B91C1C] hover:bg-[#FEF2F2] flex items-center justify-center shadow-xs disabled:opacity-50"
+                                className="absolute top-1 right-1 w-6 h-6 rounded-full bg-[#FFFFFF]/95 border border-[#D6D1C7] text-[#B91C1C] hover:bg-[#FEF2F2] flex items-center justify-center shadow-xs disabled:opacity-50"
                               >
                                 {isRemoving ? (
                                   <Loader2 className="w-3 h-3 animate-spin" />
@@ -1163,7 +1163,7 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                     type="button"
                     disabled={!canGoNext || uploading}
                     onClick={() => setStep(2)}
-                    className="w-full py-3.5 px-4 rounded-xl bg-[#0F172A] hover:bg-[#1E293B] text-white text-sm font-bold flex items-center justify-center gap-2 shadow-sm disabled:opacity-40"
+                    className="w-full py-3.5 px-4 rounded-xl bg-[#18181B] hover:bg-[#1E293B] text-white text-sm font-bold flex items-center justify-center gap-2 shadow-sm disabled:opacity-40"
                   >
                     <span>Next: Edit</span>
                     <ArrowRight className="w-4 h-4" />
@@ -1176,15 +1176,15 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                 <div className="space-y-3.5">
                   <div className="flex items-center justify-between gap-2">
                     <div>
-                      <h2 className="text-base font-bold text-[#0F172A]">Crop, Rotate & Clean</h2>
-                      <p className="text-xs text-[#475569]">
+                      <h2 className="text-base font-bold text-[#18181B]">Crop, Rotate & Clean</h2>
+                      <p className="text-xs text-[#57534E]">
                         Tap any photo to crop, auto-clean, or swap background.
                       </p>
                     </div>
                     <button
                       type="button"
                       onClick={() => setStep(1)}
-                      className="text-xs font-semibold text-[#2563EB] hover:underline shrink-0"
+                      className="text-xs font-semibold text-[#18181B] hover:underline shrink-0"
                     >
                       + Add more
                     </button>
@@ -1197,7 +1197,7 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                       return (
                         <div
                           key={item.itemId}
-                          className="p-2.5 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] flex items-center gap-3"
+                          className="p-2.5 rounded-xl border border-[#E5E1D8] bg-[#FAF9F6] flex items-center gap-3"
                         >
                           <button
                             type="button"
@@ -1206,11 +1206,11 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                               setEditorError(null);
                               setEditingItemId(item.itemId);
                             }}
-                            className="relative w-16 h-16 rounded-lg border border-[#CBD5E1] bg-[#FFFFFF] overflow-hidden shrink-0"
+                            className="relative w-16 h-16 rounded-lg border border-[#D6D1C7] bg-[#FFFFFF] overflow-hidden shrink-0"
                           >
                             {isPdfItem(item) ? (
                               <div className="w-full h-full flex items-center justify-center">
-                                <FileText className="w-6 h-6 text-[#2563EB]" />
+                                <FileText className="w-6 h-6 text-[#18181B]" />
                               </div>
                             ) : (
                               <img
@@ -1219,19 +1219,19 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                                 className="w-full h-full object-cover"
                               />
                             )}
-                            <span className="absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-[#0F172A]/75 text-white text-[9px] font-bold flex items-center justify-center">
+                            <span className="absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-[#18181B]/75 text-white text-[9px] font-bold flex items-center justify-center">
                               {idx + 1}
                             </span>
                           </button>
 
                           <div className="flex-1 min-w-0 space-y-1.5">
                             <div className="min-w-0">
-                              <p className="text-xs font-bold text-[#0F172A] truncate">
+                              <p className="text-xs font-bold text-[#18181B] truncate">
                                 {item.filename}
                               </p>
                               <div className="flex flex-wrap items-center gap-1 mt-0.5">
                                 {item.slot && (
-                                  <span className="px-1.5 py-0.5 rounded bg-[#EFF6FF] text-[#1D4ED8] text-[10px] font-bold uppercase">
+                                  <span className="px-1.5 py-0.5 rounded bg-[#ECFDF5] text-[#065F46] text-[10px] font-bold uppercase">
                                     {item.slot}
                                   </span>
                                 )}
@@ -1244,7 +1244,7 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                                     </span>
                                   )}
                                 {item.recipe.docMode === 'bw-binarized' && (
-                                  <span className="px-1.5 py-0.5 rounded bg-[#E2E8F0] text-[#334155] text-[10px] font-semibold">
+                                  <span className="px-1.5 py-0.5 rounded bg-[#E5E1D8] text-[#44403C] text-[10px] font-semibold">
                                     B&W
                                   </span>
                                 )}
@@ -1264,7 +1264,7 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                                   setEditorError(null);
                                   setEditingItemId(item.itemId);
                                 }}
-                                className="px-2.5 py-1 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-[11px] font-semibold flex items-center gap-1 disabled:opacity-50"
+                                className="px-2.5 py-1 rounded-lg bg-[#18181B] hover:bg-[#27272A] text-white text-[11px] font-semibold flex items-center gap-1 disabled:opacity-50"
                               >
                                 <Pencil className="w-3 h-3" />
                                 <span>Edit</span>
@@ -1274,12 +1274,12 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                                 type="button"
                                 disabled={isBusy}
                                 onClick={() => void handleQuickRotate(item)}
-                                className="px-2 py-1 rounded-lg border border-[#CBD5E1] bg-[#FFFFFF] hover:bg-[#F1F5F9] text-[#0F172A] text-[11px] font-semibold flex items-center gap-1 disabled:opacity-50"
+                                className="px-2 py-1 rounded-lg border border-[#D6D1C7] bg-[#FFFFFF] hover:bg-[#F4F2EC] text-[#18181B] text-[11px] font-semibold flex items-center gap-1 disabled:opacity-50"
                               >
                                 {isBusy ? (
                                   <Loader2 className="w-3 h-3 animate-spin" />
                                 ) : (
-                                  <RotateCw className="w-3 h-3 text-[#2563EB]" />
+                                  <RotateCw className="w-3 h-3 text-[#18181B]" />
                                 )}
                                 <span>90°</span>
                               </button>
@@ -1292,9 +1292,9 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                                     handleSwapItems(idx, idx + 1 < items.length ? idx + 1 : 0)
                                   }
                                   title="Swap position"
-                                  className="px-2 py-1 rounded-lg border border-[#CBD5E1] bg-[#FFFFFF] hover:bg-[#F1F5F9] text-[#0F172A] text-[11px] font-semibold flex items-center gap-1 disabled:opacity-50"
+                                  className="px-2 py-1 rounded-lg border border-[#D6D1C7] bg-[#FFFFFF] hover:bg-[#F4F2EC] text-[#18181B] text-[11px] font-semibold flex items-center gap-1 disabled:opacity-50"
                                 >
-                                  <ArrowLeftRight className="w-3 h-3 text-[#475569]" />
+                                  <ArrowLeftRight className="w-3 h-3 text-[#57534E]" />
                                   <span>Swap</span>
                                 </button>
                               )}
@@ -1319,7 +1319,7 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                     <button
                       type="button"
                       onClick={() => setStep(1)}
-                      className="py-3 px-4 rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] hover:bg-[#F8FAFC] text-[#0F172A] text-sm font-semibold flex items-center gap-1"
+                      className="py-3 px-4 rounded-xl border border-[#E5E1D8] bg-[#FFFFFF] hover:bg-[#FAF9F6] text-[#18181B] text-sm font-semibold flex items-center gap-1"
                     >
                       <ArrowLeft className="w-4 h-4" />
                       <span>Back</span>
@@ -1328,7 +1328,7 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                       type="button"
                       disabled={!canGoNext}
                       onClick={() => setStep(3)}
-                      className="flex-1 py-3 px-4 rounded-xl bg-[#0F172A] hover:bg-[#1E293B] text-white text-sm font-bold flex items-center justify-center gap-2 shadow-sm disabled:opacity-40"
+                      className="flex-1 py-3 px-4 rounded-xl bg-[#18181B] hover:bg-[#1E293B] text-white text-sm font-bold flex items-center justify-center gap-2 shadow-sm disabled:opacity-40"
                     >
                       <span>Next: Layout & Collage</span>
                       <ArrowRight className="w-4 h-4" />
@@ -1341,8 +1341,8 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
               {step === 3 && (
                 <div className="space-y-4">
                   <div>
-                    <h2 className="text-base font-bold text-[#0F172A]">Layout & Collage</h2>
-                    <p className="text-xs text-[#475569]">
+                    <h2 className="text-base font-bold text-[#18181B]">Layout & Collage</h2>
+                    <p className="text-xs text-[#57534E]">
                       Choose a print style, paper size, and number of copies.
                     </p>
                   </div>
@@ -1361,14 +1361,14 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                             isCollageCard ? 'col-span-2' : ''
                           } ${
                             active
-                              ? 'border-[#2563EB] bg-[#EFF6FF] shadow-xs'
-                              : 'border-[#E2E8F0] bg-[#FFFFFF] hover:bg-[#F8FAFC]'
+                              ? 'border-[#18181B] bg-[#ECFDF5] shadow-xs'
+                              : 'border-[#E5E1D8] bg-[#FFFFFF] hover:bg-[#FAF9F6]'
                           }`}
                         >
                           <div className="flex items-center gap-2">
                             <div
                               className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${
-                                active ? 'bg-[#DBEAFE]' : 'bg-[#F1F5F9]'
+                                active ? 'bg-[#D1FAE5]' : 'bg-[#F4F2EC]'
                               }`}
                             >
                               {renderPresetIcon(p.icon, active)}
@@ -1376,12 +1376,12 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                             <div className="min-w-0">
                               <div
                                 className={`text-xs font-bold truncate ${
-                                  active ? 'text-[#1D4ED8]' : 'text-[#0F172A]'
+                                  active ? 'text-[#065F46]' : 'text-[#18181B]'
                                 }`}
                               >
                                 {p.label}
                               </div>
-                              <div className="text-[10px] text-[#475569] truncate">
+                              <div className="text-[10px] text-[#57534E] truncate">
                                 {p.shortDesc}
                               </div>
                             </div>
@@ -1392,9 +1392,9 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                   </div>
 
                   {/* Paper + Copies + Cut Marks */}
-                  <div className="p-3 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] space-y-3">
+                  <div className="p-3 rounded-xl border border-[#E5E1D8] bg-[#FAF9F6] space-y-3">
                     <div>
-                      <label className="block text-[11px] font-bold text-[#0F172A] mb-1.5">
+                      <label className="block text-[11px] font-bold text-[#18181B] mb-1.5">
                         Paper Size
                       </label>
                       <div className="grid grid-cols-4 gap-1.5">
@@ -1405,8 +1405,8 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                             onClick={() => setPaper(opt.id)}
                             className={`py-2 rounded-lg text-xs font-semibold border transition-colors ${
                               paper === opt.id
-                                ? 'border-[#2563EB] bg-[#EFF6FF] text-[#1D4ED8]'
-                                : 'border-[#E2E8F0] bg-[#FFFFFF] text-[#475569]'
+                                ? 'border-[#18181B] bg-[#ECFDF5] text-[#065F46]'
+                                : 'border-[#E5E1D8] bg-[#FFFFFF] text-[#57534E]'
                             }`}
                           >
                             {opt.label}
@@ -1416,7 +1416,7 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                     </div>
 
                     <div>
-                      <label className="block text-[11px] font-bold text-[#0F172A] mb-1.5">
+                      <label className="block text-[11px] font-bold text-[#18181B] mb-1.5">
                         Copies
                       </label>
                       <div className="grid grid-cols-5 gap-1.5">
@@ -1427,8 +1427,8 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                             onClick={() => setCopies(c)}
                             className={`py-2 rounded-lg text-xs font-bold border transition-colors ${
                               copies === c
-                                ? 'border-[#2563EB] bg-[#EFF6FF] text-[#1D4ED8]'
-                                : 'border-[#E2E8F0] bg-[#FFFFFF] text-[#475569]'
+                                ? 'border-[#18181B] bg-[#ECFDF5] text-[#065F46]'
+                                : 'border-[#E5E1D8] bg-[#FFFFFF] text-[#57534E]'
                             }`}
                           >
                             {c}
@@ -1442,8 +1442,8 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                       onClick={() => setCutMarks((prev) => !prev)}
                       className={`w-full px-3 py-2 rounded-lg border flex items-center justify-between text-xs font-semibold ${
                         cutMarks
-                          ? 'border-[#2563EB] bg-[#EFF6FF] text-[#1D4ED8]'
-                          : 'border-[#E2E8F0] bg-[#FFFFFF] text-[#334155]'
+                          ? 'border-[#18181B] bg-[#ECFDF5] text-[#065F46]'
+                          : 'border-[#E5E1D8] bg-[#FFFFFF] text-[#44403C]'
                       }`}
                     >
                       <span className="flex items-center gap-1.5">
@@ -1456,13 +1456,13 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
 
                   {/* Collage Studio Panel */}
                   {preset === 'collage' && (
-                    <div className="p-3 rounded-xl border border-[#BFDBFE] bg-[#F8FAFC] space-y-3">
+                    <div className="p-3 rounded-xl border border-[#A7F3D0] bg-[#FAF9F6] space-y-3">
                       <div className="flex items-center justify-between">
-                        <span className="text-xs font-bold text-[#1D4ED8] flex items-center gap-1.5">
+                        <span className="text-xs font-bold text-[#065F46] flex items-center gap-1.5">
                           <LayoutGrid className="w-4 h-4" />
                           <span>Collage Designer</span>
                         </span>
-                        <span className="text-[10px] font-semibold text-[#475569]">
+                        <span className="text-[10px] font-semibold text-[#57534E]">
                           {items.length} {items.length === 1 ? 'photo' : 'photos'}
                         </span>
                       </div>
@@ -1483,14 +1483,14 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                               }
                               className={`py-2 px-1 rounded-lg border text-center transition-colors ${
                                 active
-                                  ? 'border-[#2563EB] bg-[#EFF6FF] text-[#1D4ED8]'
-                                  : 'border-[#E2E8F0] bg-[#FFFFFF] text-[#334155]'
+                                  ? 'border-[#18181B] bg-[#ECFDF5] text-[#065F46]'
+                                  : 'border-[#E5E1D8] bg-[#FFFFFF] text-[#44403C]'
                               }`}
                             >
                               <div className="text-[11px] font-bold leading-tight">
                                 {tpl.label}
                               </div>
-                              <div className="text-[9px] text-[#64748B]">{tpl.cellCount} pics</div>
+                              <div className="text-[9px] text-[#78716C]">{tpl.cellCount} pics</div>
                             </button>
                           );
                         })}
@@ -1511,7 +1511,7 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                       {/* Orientation + Fit/Fill */}
                       <div className="grid grid-cols-2 gap-2">
                         <div>
-                          <label className="block text-[10px] font-bold text-[#475569] mb-1">
+                          <label className="block text-[10px] font-bold text-[#57534E] mb-1">
                             Orientation
                           </label>
                           <div className="grid grid-cols-2 gap-1">
@@ -1522,8 +1522,8 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                                 onClick={() => setCollage((prev) => ({ ...prev, orientation: o }))}
                                 className={`py-1.5 rounded-lg border text-[11px] font-semibold capitalize ${
                                   collage.orientation === o
-                                    ? 'border-[#2563EB] bg-[#EFF6FF] text-[#1D4ED8]'
-                                    : 'border-[#E2E8F0] bg-[#FFFFFF] text-[#475569]'
+                                    ? 'border-[#18181B] bg-[#ECFDF5] text-[#065F46]'
+                                    : 'border-[#E5E1D8] bg-[#FFFFFF] text-[#57534E]'
                                 }`}
                               >
                                 {o}
@@ -1533,7 +1533,7 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                         </div>
 
                         <div>
-                          <label className="block text-[10px] font-bold text-[#475569] mb-1">
+                          <label className="block text-[10px] font-bold text-[#57534E] mb-1">
                             Photo Fit
                           </label>
                           <div className="grid grid-cols-2 gap-1">
@@ -1544,8 +1544,8 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                                 onClick={() => setCollage((prev) => ({ ...prev, fitMode: f }))}
                                 className={`py-1.5 rounded-lg border text-[11px] font-semibold capitalize ${
                                   collage.fitMode === f
-                                    ? 'border-[#2563EB] bg-[#EFF6FF] text-[#1D4ED8]'
-                                    : 'border-[#E2E8F0] bg-[#FFFFFF] text-[#475569]'
+                                    ? 'border-[#18181B] bg-[#ECFDF5] text-[#065F46]'
+                                    : 'border-[#E5E1D8] bg-[#FFFFFF] text-[#57534E]'
                                 }`}
                               >
                                 {f}
@@ -1558,7 +1558,7 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                       {/* Gap + Background */}
                       <div className="grid grid-cols-2 gap-2">
                         <div>
-                          <label className="block text-[10px] font-bold text-[#475569] mb-1">
+                          <label className="block text-[10px] font-bold text-[#57534E] mb-1">
                             Gap ({collage.gapMm} mm)
                           </label>
                           <div className="grid grid-cols-5 gap-1">
@@ -1569,8 +1569,8 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                                 onClick={() => setCollage((prev) => ({ ...prev, gapMm: g }))}
                                 className={`py-1.5 rounded-md border text-[10px] font-bold ${
                                   collage.gapMm === g
-                                    ? 'border-[#2563EB] bg-[#EFF6FF] text-[#1D4ED8]'
-                                    : 'border-[#E2E8F0] bg-[#FFFFFF] text-[#475569]'
+                                    ? 'border-[#18181B] bg-[#ECFDF5] text-[#065F46]'
+                                    : 'border-[#E5E1D8] bg-[#FFFFFF] text-[#57534E]'
                                 }`}
                               >
                                 {g}
@@ -1580,7 +1580,7 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                         </div>
 
                         <div>
-                          <label className="block text-[10px] font-bold text-[#475569] mb-1">
+                          <label className="block text-[10px] font-bold text-[#57534E] mb-1">
                             Background
                           </label>
                           <div className="grid grid-cols-3 gap-1">
@@ -1593,12 +1593,12 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                                 }
                                 className={`py-1.5 px-1 rounded-md border text-[10px] font-semibold flex items-center justify-center gap-1 ${
                                   collage.bgColor === bg.value
-                                    ? 'border-[#2563EB] bg-[#EFF6FF] text-[#1D4ED8]'
-                                    : 'border-[#E2E8F0] bg-[#FFFFFF] text-[#475569]'
+                                    ? 'border-[#18181B] bg-[#ECFDF5] text-[#065F46]'
+                                    : 'border-[#E5E1D8] bg-[#FFFFFF] text-[#57534E]'
                                 }`}
                               >
                                 <span
-                                  className="w-2.5 h-2.5 rounded-full border border-[#CBD5E1] shrink-0"
+                                  className="w-2.5 h-2.5 rounded-full border border-[#D6D1C7] shrink-0"
                                   style={{ backgroundColor: bg.value }}
                                 />
                                 <span>{bg.label}</span>
@@ -1613,7 +1613,7 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                   {/* Optional Name & Note */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <div>
-                      <label className="block text-[11px] font-semibold text-[#0F172A] mb-1">
+                      <label className="block text-[11px] font-semibold text-[#18181B] mb-1">
                         Your Name (optional)
                       </label>
                       <input
@@ -1622,11 +1622,11 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                         value={customerName}
                         onChange={(e) => setCustomerName(e.target.value)}
                         placeholder="e.g. Rahul"
-                        className="w-full px-3 py-2 rounded-xl border border-[#CBD5E1] bg-[#FFFFFF] text-xs text-[#0F172A] placeholder:text-[#94A3B8] focus:outline-none focus:ring-2 focus:ring-[#2563EB]/30 focus:border-[#2563EB]"
+                        className="w-full px-3 py-2 rounded-xl border border-[#D6D1C7] bg-[#FFFFFF] text-xs text-[#18181B] placeholder:text-[#A8A29E] focus:outline-none focus:ring-2 focus:ring-[#18181B]/30 focus:border-[#18181B]"
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] font-semibold text-[#0F172A] mb-1">
+                      <label className="block text-[11px] font-semibold text-[#18181B] mb-1">
                         Note for Shopkeeper (optional)
                       </label>
                       <input
@@ -1635,7 +1635,7 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                         value={note}
                         onChange={(e) => setNote(e.target.value)}
                         placeholder="e.g. glossy paper"
-                        className="w-full px-3 py-2 rounded-xl border border-[#CBD5E1] bg-[#FFFFFF] text-xs text-[#0F172A] placeholder:text-[#94A3B8] focus:outline-none focus:ring-2 focus:ring-[#2563EB]/30 focus:border-[#2563EB]"
+                        className="w-full px-3 py-2 rounded-xl border border-[#D6D1C7] bg-[#FFFFFF] text-xs text-[#18181B] placeholder:text-[#A8A29E] focus:outline-none focus:ring-2 focus:ring-[#18181B]/30 focus:border-[#18181B]"
                       />
                     </div>
                   </div>
@@ -1644,7 +1644,7 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                     <button
                       type="button"
                       onClick={() => setStep(2)}
-                      className="py-3 px-4 rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] hover:bg-[#F8FAFC] text-[#0F172A] text-sm font-semibold flex items-center gap-1"
+                      className="py-3 px-4 rounded-xl border border-[#E5E1D8] bg-[#FFFFFF] hover:bg-[#FAF9F6] text-[#18181B] text-sm font-semibold flex items-center gap-1"
                     >
                       <ArrowLeft className="w-4 h-4" />
                       <span>Back</span>
@@ -1652,7 +1652,7 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                     <button
                       type="button"
                       onClick={() => setStep(4)}
-                      className="flex-1 py-3 px-4 rounded-xl bg-[#0F172A] hover:bg-[#1E293B] text-white text-sm font-bold flex items-center justify-center gap-2 shadow-sm"
+                      className="flex-1 py-3 px-4 rounded-xl bg-[#18181B] hover:bg-[#1E293B] text-white text-sm font-bold flex items-center justify-center gap-2 shadow-sm"
                     >
                       <span>Review & Price</span>
                       <ArrowRight className="w-4 h-4" />
@@ -1665,21 +1665,21 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
               {step === 4 && (
                 <div className="space-y-4">
                   <div>
-                    <h2 className="text-base font-bold text-[#0F172A]">Review & Send Order</h2>
-                    <p className="text-xs text-[#475569]">
+                    <h2 className="text-base font-bold text-[#18181B]">Review & Send Order</h2>
+                    <p className="text-xs text-[#57534E]">
                       Confirm your print details and get your counter token.
                     </p>
                   </div>
 
                   {/* Estimated Price Hero */}
-                  <div className="p-4 rounded-2xl bg-[#EFF6FF] border border-[#BFDBFE] flex items-center justify-between">
+                  <div className="p-4 rounded-2xl bg-[#ECFDF5] border border-[#A7F3D0] flex items-center justify-between">
                     <div>
-                      <p className="text-[11px] font-bold uppercase tracking-wide text-[#1D4ED8]">
+                      <p className="text-[11px] font-bold uppercase tracking-wide text-[#065F46]">
                         Estimated Total
                       </p>
-                      <p className="text-[11px] text-[#475569]">Pay at counter after printing</p>
+                      <p className="text-[11px] text-[#57534E]">Pay at counter after printing</p>
                     </div>
-                    <div className="text-3xl font-black text-[#0F172A]">
+                    <div className="text-3xl font-black text-[#18181B]">
                       {sym}
                       {estimatedTotal}
                     </div>
@@ -1700,10 +1700,10 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                   )}
 
                   {/* Summary Table */}
-                  <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] divide-y divide-[#E2E8F0] text-xs">
+                  <div className="rounded-xl border border-[#E5E1D8] bg-[#FAF9F6] divide-y divide-[#E5E1D8] text-xs">
                     <div className="px-3.5 py-2.5 flex items-center justify-between">
-                      <span className="text-[#475569]">Print Type</span>
-                      <span className="font-bold text-[#0F172A]">
+                      <span className="text-[#57534E]">Print Type</span>
+                      <span className="font-bold text-[#18181B]">
                         {selectedPresetMeta.label}
                         {preset === 'collage'
                           ? ` (${COLLAGE_TEMPLATES.find((t) => t.id === collage.template)?.label ?? collage.template})`
@@ -1711,31 +1711,31 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                       </span>
                     </div>
                     <div className="px-3.5 py-2.5 flex items-center justify-between">
-                      <span className="text-[#475569]">Paper Size</span>
-                      <span className="font-bold text-[#0F172A]">{paper}</span>
+                      <span className="text-[#57534E]">Paper Size</span>
+                      <span className="font-bold text-[#18181B]">{paper}</span>
                     </div>
                     <div className="px-3.5 py-2.5 flex items-center justify-between">
-                      <span className="text-[#475569]">Copies</span>
-                      <span className="font-bold text-[#0F172A]">{copies}</span>
+                      <span className="text-[#57534E]">Copies</span>
+                      <span className="font-bold text-[#18181B]">{copies}</span>
                     </div>
                     <div className="px-3.5 py-2.5 flex items-center justify-between">
-                      <span className="text-[#475569]">Files</span>
-                      <span className="font-bold text-[#0F172A]">{items.length}</span>
+                      <span className="text-[#57534E]">Files</span>
+                      <span className="font-bold text-[#18181B]">{items.length}</span>
                     </div>
                     <div className="px-3.5 py-2.5 flex items-center justify-between">
-                      <span className="text-[#475569]">Cut Marks</span>
-                      <span className="font-bold text-[#0F172A]">{cutMarks ? 'Yes' : 'No'}</span>
+                      <span className="text-[#57534E]">Cut Marks</span>
+                      <span className="font-bold text-[#18181B]">{cutMarks ? 'Yes' : 'No'}</span>
                     </div>
                     {customerName.trim() && (
                       <div className="px-3.5 py-2.5 flex items-center justify-between">
-                        <span className="text-[#475569]">Name</span>
-                        <span className="font-bold text-[#0F172A]">{customerName.trim()}</span>
+                        <span className="text-[#57534E]">Name</span>
+                        <span className="font-bold text-[#18181B]">{customerName.trim()}</span>
                       </div>
                     )}
                     {note.trim() && (
                       <div className="px-3.5 py-2.5 flex items-start justify-between gap-4">
-                        <span className="text-[#475569] shrink-0">Note</span>
-                        <span className="font-medium text-[#0F172A] text-right">{note.trim()}</span>
+                        <span className="text-[#57534E] shrink-0">Note</span>
+                        <span className="font-medium text-[#18181B] text-right">{note.trim()}</span>
                       </div>
                     )}
                   </div>
@@ -1745,7 +1745,7 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                       type="button"
                       disabled={submitting}
                       onClick={() => setStep(3)}
-                      className="py-3.5 px-4 rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] hover:bg-[#F8FAFC] text-[#0F172A] text-sm font-semibold flex items-center gap-1 disabled:opacity-50"
+                      className="py-3.5 px-4 rounded-xl border border-[#E5E1D8] bg-[#FFFFFF] hover:bg-[#FAF9F6] text-[#18181B] text-sm font-semibold flex items-center gap-1 disabled:opacity-50"
                     >
                       <ArrowLeft className="w-4 h-4" />
                       <span>Back</span>
@@ -1754,7 +1754,7 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
                       type="button"
                       disabled={submitting || items.length === 0}
                       onClick={() => void handleSubmitOrder()}
-                      className="flex-1 py-3.5 px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-bold flex items-center justify-center gap-2 shadow-sm disabled:opacity-60"
+                      className="flex-1 py-3.5 px-4 rounded-xl bg-[#18181B] hover:bg-[#27272A] text-white text-sm font-bold flex items-center justify-center gap-2 shadow-sm disabled:opacity-60"
                     >
                       {submitting ? (
                         <Loader2 className="w-5 h-5 animate-spin" />
@@ -1768,8 +1768,8 @@ export const MobileUploadPage: React.FC<MobileUploadPageProps> = ({
               )}
 
               {/* Footer Privacy Badge */}
-              <div className="pt-3 border-t border-[#E2E8F0] flex items-center gap-2 text-[11px] text-[#475569]">
-                <ShieldCheck className="w-4 h-4 text-[#2563EB] shrink-0" />
+              <div className="pt-3 border-t border-[#E5E1D8] flex items-center gap-2 text-[11px] text-[#57534E]">
+                <ShieldCheck className="w-4 h-4 text-[#18181B] shrink-0" />
                 <span>
                   Encrypted ephemeral transfer · Auto-deleted after printing (max {ttlMinutes} min
                   TTL).

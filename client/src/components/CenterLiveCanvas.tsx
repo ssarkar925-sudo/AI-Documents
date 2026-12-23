@@ -315,19 +315,19 @@ export const CenterLiveCanvas: React.FC<CenterLiveCanvasProps> = ({
   return (
     <main className="flex-1 min-w-0 min-h-0 studio-canvas-bg flex flex-col h-full overflow-hidden">
       {/* Canvas Top Sub-Toolbar */}
-      <div className="min-h-11 shrink-0 bg-[#FFFFFF]/95 backdrop-blur-sm border-b border-[#DCE3EC] px-3 py-1.5 flex flex-wrap xl:flex-nowrap items-center justify-between gap-2 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+      <div className="min-h-11 shrink-0 bg-[#FFFFFF]/95 backdrop-blur-sm border-b border-[#E5E1D8] px-3 py-1.5 flex flex-wrap xl:flex-nowrap items-center justify-between gap-2 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
         {/* Edit View / Sheet Print Preview Tabs */}
-        <div className="flex items-center gap-1 bg-[#EEF2F6] p-0.5 rounded-lg border border-[#DCE3EC] shrink-0">
+        <div className="flex items-center gap-1 bg-[#F4F2EC] p-0.5 rounded-lg border border-[#E5E1D8] shrink-0">
           <button
             type="button"
             onClick={() => onChangeViewMode('edit')}
             className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-md transition-all ${
               viewMode === 'edit'
-                ? 'bg-[#FFFFFF] text-[#0B1220] shadow-[0_1px_3px_rgba(15,23,42,0.08)] border border-[#E2E8F0]'
-                : 'text-[#475569] hover:text-[#0F172A]'
+                ? 'bg-[#FFFFFF] text-[#18181B] shadow-[0_1px_3px_rgba(15,23,42,0.08)] border border-[#E5E1D8]'
+                : 'text-[#57534E] hover:text-[#18181B]'
             }`}
           >
-            <Crop className="w-3.5 h-3.5 text-[#2563EB]" />
+            <Crop className="w-3.5 h-3.5 text-[#18181B]" />
             <span>Edit View</span>
           </button>
           <button
@@ -335,23 +335,23 @@ export const CenterLiveCanvas: React.FC<CenterLiveCanvasProps> = ({
             onClick={() => onChangeViewMode('sheet')}
             className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded transition-colors ${
               viewMode === 'sheet'
-                ? 'bg-[#FFFFFF] text-[#0F172A] shadow-sm border border-[#E2E8F0]'
-                : 'text-[#475569] hover:text-[#0F172A]'
+                ? 'bg-[#FFFFFF] text-[#18181B] shadow-sm border border-[#E5E1D8]'
+                : 'text-[#57534E] hover:text-[#18181B]'
             }`}
             title="300 DPI Sheet Print Preview (P)"
           >
-            <Grid className="w-3.5 h-3.5 text-[#2563EB]" />
+            <Grid className="w-3.5 h-3.5 text-[#18181B]" />
             <span>Sheet Print Preview (P)</span>
           </button>
         </div>
 
         {/* Cloud AI Status Pill */}
         <div className="flex items-center gap-2 shrink-0">
-          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium bg-[#F8FAFC] border border-[#E2E8F0] text-[#0F172A]">
+          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium bg-[#FAF9F6] border border-[#E5E1D8] text-[#18181B]">
             {item?.cloudState === 'processing' ? (
-              <Loader2 className="w-3 h-3 text-[#2563EB] animate-spin" />
+              <Loader2 className="w-3 h-3 text-[#18181B] animate-spin" />
             ) : (
-              <Sparkles className="w-3 h-3 text-[#2563EB]" />
+              <Sparkles className="w-3 h-3 text-[#18181B]" />
             )}
             <span>{aiStatusText}</span>
           </div>
@@ -360,7 +360,7 @@ export const CenterLiveCanvas: React.FC<CenterLiveCanvasProps> = ({
             <button
               type="button"
               onClick={onRunAutoProcess}
-              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded-md bg-[#EFF6FF] hover:bg-[#DBEAFE] text-[#1D4ED8] border border-[#BFDBFE]"
+              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded-md bg-[#ECFDF5] hover:bg-[#D1FAE5] text-[#065F46] border border-[#A7F3D0]"
               title="Re-run Cloud AI Auto-Process (A)"
             >
               <RefreshCw className="w-3 h-3" />
@@ -381,8 +381,8 @@ export const CenterLiveCanvas: React.FC<CenterLiveCanvasProps> = ({
               }}
               className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border transition-colors ${
                 showHandles
-                  ? 'bg-[#EFF6FF] border-[#2563EB] text-[#1D4ED8]'
-                  : 'bg-[#FFFFFF] border-[#E2E8F0] text-[#475569] hover:bg-[#F8FAFC]'
+                  ? 'bg-[#ECFDF5] border-[#18181B] text-[#065F46]'
+                  : 'bg-[#FFFFFF] border-[#E5E1D8] text-[#57534E] hover:bg-[#FAF9F6]'
               }`}
               title="Toggle manual 4-corner / crop handles (C)"
             >
@@ -400,8 +400,8 @@ export const CenterLiveCanvas: React.FC<CenterLiveCanvasProps> = ({
               }}
               className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border transition-colors ${
                 maskMode
-                  ? 'bg-[#0F172A] border-[#0F172A] text-white'
-                  : 'bg-[#FFFFFF] border-[#E2E8F0] text-[#475569] hover:bg-[#F8FAFC]'
+                  ? 'bg-[#18181B] border-[#18181B] text-white'
+                  : 'bg-[#FFFFFF] border-[#E5E1D8] text-[#57534E] hover:bg-[#FAF9F6]'
               } disabled:opacity-40`}
               title="Draw solid black privacy redaction boxes over sensitive digits"
             >
@@ -424,7 +424,7 @@ export const CenterLiveCanvas: React.FC<CenterLiveCanvasProps> = ({
               type="button"
               disabled={!item}
               onClick={() => item && onSplitItem(item.itemId)}
-              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border border-[#E2E8F0] bg-[#FFFFFF] hover:bg-[#F8FAFC] text-[#475569] disabled:opacity-40"
+              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border border-[#E5E1D8] bg-[#FFFFFF] hover:bg-[#FAF9F6] text-[#57534E] disabled:opacity-40"
               title="Split 2-in-1 photo into Front + Back sides"
             >
               <Scissors className="w-3 h-3" />
@@ -440,8 +440,8 @@ export const CenterLiveCanvas: React.FC<CenterLiveCanvasProps> = ({
                 onClick={() => setShowBiometricGuide((v) => !v)}
                 className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border transition-colors ${
                   showBiometricGuide
-                    ? 'bg-[#EFF6FF] border-[#2563EB] text-[#1D4ED8]'
-                    : 'bg-[#FFFFFF] border-[#E2E8F0] text-[#475569] hover:bg-[#F8FAFC]'
+                    ? 'bg-[#ECFDF5] border-[#18181B] text-[#065F46]'
+                    : 'bg-[#FFFFFF] border-[#E5E1D8] text-[#57534E] hover:bg-[#FAF9F6]'
                 } disabled:opacity-40`}
                 title="Toggle biometric passport crown (10%), eye-line (40%), and chin (70%) guides"
               >
@@ -450,7 +450,7 @@ export const CenterLiveCanvas: React.FC<CenterLiveCanvasProps> = ({
               </button>
             )}
 
-            <div className="h-4 w-px bg-[#E2E8F0]" />
+            <div className="h-4 w-px bg-[#E5E1D8]" />
 
             <button
               type="button"
@@ -461,7 +461,7 @@ export const CenterLiveCanvas: React.FC<CenterLiveCanvasProps> = ({
                   rotate90: (((recipe.rotate90 + 270) % 360) as 0 | 90 | 180 | 270),
                 })
               }
-              className="p-1.5 rounded border border-[#E2E8F0] bg-[#FFFFFF] hover:bg-[#F8FAFC] text-[#0F172A] disabled:opacity-40"
+              className="p-1.5 rounded border border-[#E5E1D8] bg-[#FFFFFF] hover:bg-[#FAF9F6] text-[#18181B] disabled:opacity-40"
               title="Rotate 90° Counter-Clockwise (Shift+R)"
             >
               <RotateCcw className="w-3.5 h-3.5" />
@@ -475,7 +475,7 @@ export const CenterLiveCanvas: React.FC<CenterLiveCanvasProps> = ({
                   rotate90: (((recipe.rotate90 + 90) % 360) as 0 | 90 | 180 | 270),
                 })
               }
-              className="p-1.5 rounded border border-[#E2E8F0] bg-[#FFFFFF] hover:bg-[#F8FAFC] text-[#0F172A] disabled:opacity-40"
+              className="p-1.5 rounded border border-[#E5E1D8] bg-[#FFFFFF] hover:bg-[#FAF9F6] text-[#18181B] disabled:opacity-40"
               title="Rotate 90° Clockwise (R)"
             >
               <RotateCw className="w-3.5 h-3.5" />
@@ -486,31 +486,31 @@ export const CenterLiveCanvas: React.FC<CenterLiveCanvasProps> = ({
               onClick={() => recipe && onUpdateRecipe({ flipH: !recipe.flipH })}
               className={`p-1.5 rounded border ${
                 recipe?.flipH
-                  ? 'bg-[#EFF6FF] border-[#2563EB] text-[#1D4ED8]'
-                  : 'bg-[#FFFFFF] border-[#E2E8F0] text-[#0F172A]'
+                  ? 'bg-[#ECFDF5] border-[#18181B] text-[#065F46]'
+                  : 'bg-[#FFFFFF] border-[#E5E1D8] text-[#18181B]'
               } disabled:opacity-40`}
               title="Flip Horizontal"
             >
               <FlipHorizontal2 className="w-3.5 h-3.5" />
             </button>
 
-            <div className="h-4 w-px bg-[#E2E8F0]" />
+            <div className="h-4 w-px bg-[#E5E1D8]" />
 
             <button
               type="button"
               onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.15).toFixed(2))))}
-              className="p-1.5 rounded border border-[#E2E8F0] bg-[#FFFFFF] hover:bg-[#F8FAFC] text-[#0F172A]"
+              className="p-1.5 rounded border border-[#E5E1D8] bg-[#FFFFFF] hover:bg-[#FAF9F6] text-[#18181B]"
               title="Zoom Out"
             >
               <ZoomOut className="w-3.5 h-3.5" />
             </button>
-            <span className="text-[11px] font-mono font-medium text-[#475569] w-10 text-center">
+            <span className="text-[11px] font-mono font-medium text-[#57534E] w-10 text-center">
               {Math.round(zoom * 100)}%
             </span>
             <button
               type="button"
               onClick={() => setZoom((z) => Math.min(2.5, Number((z + 0.15).toFixed(2))))}
-              className="p-1.5 rounded border border-[#E2E8F0] bg-[#FFFFFF] hover:bg-[#F8FAFC] text-[#0F172A]"
+              className="p-1.5 rounded border border-[#E5E1D8] bg-[#FFFFFF] hover:bg-[#FAF9F6] text-[#18181B]"
               title="Zoom In"
             >
               <ZoomIn className="w-3.5 h-3.5" />
@@ -518,7 +518,7 @@ export const CenterLiveCanvas: React.FC<CenterLiveCanvasProps> = ({
             <button
               type="button"
               onClick={() => setZoom(1)}
-              className="px-2 py-1 text-[11px] font-medium rounded border border-[#E2E8F0] bg-[#FFFFFF] hover:bg-[#F8FAFC] text-[#475569]"
+              className="px-2 py-1 text-[11px] font-medium rounded border border-[#E5E1D8] bg-[#FFFFFF] hover:bg-[#FAF9F6] text-[#57534E]"
               title="Reset Zoom"
             >
               <Maximize2 className="w-3 h-3" />
@@ -526,13 +526,13 @@ export const CenterLiveCanvas: React.FC<CenterLiveCanvasProps> = ({
           </div>
         ) : (
           <div className="flex items-center gap-2 shrink-0">
-            <span className="text-xs font-medium text-[#475569]">
+            <span className="text-xs font-medium text-[#57534E]">
               {paperInfo.label} · 300 DPI
             </span>
             <button
               type="button"
               onClick={onRefreshSheetPreview}
-              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded border border-[#E2E8F0] bg-[#FFFFFF] hover:bg-[#F8FAFC] text-[#0F172A]"
+              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded border border-[#E5E1D8] bg-[#FFFFFF] hover:bg-[#FAF9F6] text-[#18181B]"
             >
               <RefreshCw className="w-3 h-3" />
               <span>Refresh Preview</span>
@@ -547,12 +547,12 @@ export const CenterLiveCanvas: React.FC<CenterLiveCanvasProps> = ({
           /* SHEET PRINT PREVIEW */
           <div className="flex flex-col items-center justify-center w-full h-full">
             {sheetPreviewLoading ? (
-              <div className="bg-[#FFFFFF] border border-[#E2E8F0] rounded-lg p-10 shadow-sm flex flex-col items-center gap-3">
-                <Loader2 className="w-8 h-8 text-[#2563EB] animate-spin" />
-                <p className="text-sm font-semibold text-[#0F172A]">
+              <div className="bg-[#FFFFFF] border border-[#E5E1D8] rounded-lg p-10 shadow-sm flex flex-col items-center gap-3">
+                <Loader2 className="w-8 h-8 text-[#18181B] animate-spin" />
+                <p className="text-sm font-semibold text-[#18181B]">
                   Rendering 300 DPI Print Sheet...
                 </p>
-                <p className="text-xs text-[#475569]">
+                <p className="text-xs text-[#57534E]">
                   Applying margins, N-up grid, and vector cut marks
                 </p>
               </div>
@@ -561,17 +561,17 @@ export const CenterLiveCanvas: React.FC<CenterLiveCanvasProps> = ({
                 <p className="text-sm font-semibold text-[#DC2626]">
                   Could not render sheet preview
                 </p>
-                <p className="text-xs text-[#475569] mt-1">{sheetPreviewError}</p>
+                <p className="text-xs text-[#57534E] mt-1">{sheetPreviewError}</p>
                 <button
                   type="button"
                   onClick={onRefreshSheetPreview}
-                  className="mt-4 px-3 py-1.5 text-xs font-semibold rounded-md bg-[#2563EB] text-white"
+                  className="mt-4 px-3 py-1.5 text-xs font-semibold rounded-md bg-[#18181B] text-white"
                 >
                   Retry Render
                 </button>
               </div>
             ) : sheetPreviewUrl ? (
-              <div className="bg-[#FFFFFF] border border-[#CBD5E1] shadow-md rounded-sm p-2 max-h-full max-w-full flex items-center justify-center">
+              <div className="bg-[#FFFFFF] border border-[#D6D1C7] shadow-md rounded-sm p-2 max-h-full max-w-full flex items-center justify-center">
                 <img
                   src={sheetPreviewUrl}
                   alt="300 DPI Sheet Print Preview"
@@ -579,8 +579,8 @@ export const CenterLiveCanvas: React.FC<CenterLiveCanvasProps> = ({
                 />
               </div>
             ) : (
-              <div className="bg-[#FFFFFF] border border-[#E2E8F0] rounded-lg p-10 shadow-sm text-center">
-                <p className="text-sm font-semibold text-[#0F172A]">
+              <div className="bg-[#FFFFFF] border border-[#E5E1D8] rounded-lg p-10 shadow-sm text-center">
+                <p className="text-sm font-semibold text-[#18181B]">
                   Upload at least one file to preview the 300 DPI print sheet
                 </p>
               </div>
@@ -588,16 +588,16 @@ export const CenterLiveCanvas: React.FC<CenterLiveCanvasProps> = ({
           </div>
         ) : !item ? (
           /* EMPTY CANVAS STATE */
-          <div className="bg-[#FFFFFF] border border-[#E2E8F0] rounded-xl shadow-sm p-10 max-w-lg text-center">
-            <div className="w-12 h-12 rounded-full bg-[#EFF6FF] text-[#2563EB] flex items-center justify-center mx-auto mb-3">
+          <div className="bg-[#FFFFFF] border border-[#E5E1D8] rounded-xl shadow-sm p-10 max-w-lg text-center">
+            <div className="w-12 h-12 rounded-full bg-[#ECFDF5] text-[#18181B] flex items-center justify-center mx-auto mb-3">
               <Sparkles className="w-6 h-6" />
             </div>
-            <h3 className="text-base font-bold text-[#0F172A]">
+            <h3 className="text-base font-bold text-[#18181B]">
               Ready for Customer File Intake
             </h3>
-            <p className="text-xs text-[#475569] mt-1.5 leading-relaxed">
+            <p className="text-xs text-[#57534E] mt-1.5 leading-relaxed">
               Drop a document, ID card (Front + Back), or portrait photo into the Input Tray,
-              paste from WhatsApp Web with <kbd className="px-1.5 py-0.5 bg-[#F1F5F9] border border-[#E2E8F0] rounded font-mono">Ctrl+V</kbd>, or click <strong>QR Upload</strong> for walk-in phone transfer.
+              paste from WhatsApp Web with <kbd className="px-1.5 py-0.5 bg-[#F4F2EC] border border-[#E5E1D8] rounded font-mono">Ctrl+V</kbd>, or click <strong>QR Upload</strong> for walk-in phone transfer.
             </p>
           </div>
         ) : (
@@ -605,14 +605,14 @@ export const CenterLiveCanvas: React.FC<CenterLiveCanvasProps> = ({
           <div className="relative flex flex-col items-center justify-center w-full max-w-full max-h-full min-h-0">
             {/* Momentary Before Indicator */}
             {holdBefore && (
-              <div className="mb-2 px-3 py-1 rounded-full bg-[#0F172A] text-white text-xs font-semibold flex items-center gap-1.5 shadow-sm shrink-0">
+              <div className="mb-2 px-3 py-1 rounded-full bg-[#18181B] text-white text-xs font-semibold flex items-center gap-1.5 shadow-sm shrink-0">
                 <Eye className="w-3.5 h-3.5" />
                 <span>BEFORE (Original Unprocessed)</span>
               </div>
             )}
 
             <div
-              className="bg-[#FFFFFF] border border-[#E2E8F0] shadow-md p-4 rounded-sm overflow-auto max-w-full flex items-center justify-center"
+              className="bg-[#FFFFFF] border border-[#E5E1D8] shadow-md p-4 rounded-sm overflow-auto max-w-full flex items-center justify-center"
               style={{ maxHeight: 'calc(100vh - 15.5rem)' }}
             >
               <div
@@ -666,10 +666,10 @@ export const CenterLiveCanvas: React.FC<CenterLiveCanvasProps> = ({
                       }
                     >
                       <div
-                        className="absolute left-0 right-0 border-t border-dashed border-[#2563EB]"
+                        className="absolute left-0 right-0 border-t border-dashed border-[#18181B]"
                         style={{ top: '10%' }}
                       >
-                        <span className="ml-1.5 px-1 bg-[#FFFFFF]/90 text-[9px] font-bold text-[#1D4ED8] rounded">
+                        <span className="ml-1.5 px-1 bg-[#FFFFFF]/90 text-[9px] font-bold text-[#065F46] rounded">
                           Crown 10%
                         </span>
                       </div>
@@ -682,15 +682,15 @@ export const CenterLiveCanvas: React.FC<CenterLiveCanvasProps> = ({
                         </span>
                       </div>
                       <div
-                        className="absolute left-0 right-0 border-t border-dashed border-[#2563EB]"
+                        className="absolute left-0 right-0 border-t border-dashed border-[#18181B]"
                         style={{ top: '70%' }}
                       >
-                        <span className="ml-1.5 px-1 bg-[#FFFFFF]/90 text-[9px] font-bold text-[#1D4ED8] rounded">
+                        <span className="ml-1.5 px-1 bg-[#FFFFFF]/90 text-[9px] font-bold text-[#065F46] rounded">
                           Chin 70%
                         </span>
                       </div>
                       <div
-                        className="absolute left-1/2 -translate-x-1/2 rounded-full border border-dashed border-[#2563EB]/60"
+                        className="absolute left-1/2 -translate-x-1/2 rounded-full border border-dashed border-[#18181B]/60"
                         style={{ top: '10%', width: '54%', height: '60%' }}
                       />
                     </div>
@@ -711,11 +711,11 @@ export const CenterLiveCanvas: React.FC<CenterLiveCanvasProps> = ({
                         draggable={false}
                         className="w-full h-full object-contain block"
                       />
-                      <span className="absolute top-2 left-2 px-2 py-0.5 rounded bg-[#FFFFFF]/90 border border-[#E2E8F0] text-[10px] font-bold text-[#0F172A]">
+                      <span className="absolute top-2 left-2 px-2 py-0.5 rounded bg-[#FFFFFF]/90 border border-[#E5E1D8] text-[10px] font-bold text-[#18181B]">
                         BEFORE
                       </span>
                     </div>
-                    <span className="absolute top-2 right-2 px-2 py-0.5 rounded bg-[#2563EB]/90 text-[10px] font-bold text-white pointer-events-none">
+                    <span className="absolute top-2 right-2 px-2 py-0.5 rounded bg-[#18181B]/90 text-[10px] font-bold text-white pointer-events-none">
                       AFTER
                     </span>
                     {/* Draggable Divider Line */}
@@ -725,9 +725,9 @@ export const CenterLiveCanvas: React.FC<CenterLiveCanvasProps> = ({
                         draggingSplitRef.current = true;
                       }}
                       style={{ left: `${splitPos * 100}%` }}
-                      className="absolute top-0 bottom-0 w-0.5 bg-[#2563EB] cursor-ew-resize z-20"
+                      className="absolute top-0 bottom-0 w-0.5 bg-[#18181B] cursor-ew-resize z-20"
                     >
-                      <div className="absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-6 h-6 rounded-full bg-[#2563EB] text-white border-2 border-white shadow flex items-center justify-center text-[10px] font-bold">
+                      <div className="absolute top-1/2 -translate-x-1/2 -translate-y-1/2 w-6 h-6 rounded-full bg-[#18181B] text-white border-2 border-white shadow flex items-center justify-center text-[10px] font-bold">
                         ↔
                       </div>
                     </div>
@@ -746,7 +746,7 @@ export const CenterLiveCanvas: React.FC<CenterLiveCanvasProps> = ({
                         width: `${box.w * 100}%`,
                         height: `${box.h * 100}%`,
                       }}
-                      className="absolute bg-[#0F172A]/85 border border-[#0F172A] pointer-events-none z-30"
+                      className="absolute bg-[#18181B]/85 border border-[#18181B] pointer-events-none z-30"
                     />
                   ))}
 
@@ -760,7 +760,7 @@ export const CenterLiveCanvas: React.FC<CenterLiveCanvasProps> = ({
                       width: `${draftMask.w * 100}%`,
                       height: `${draftMask.h * 100}%`,
                     }}
-                    className="absolute bg-[#0F172A]/85 border-2 border-dashed border-[#2563EB] pointer-events-none z-30"
+                    className="absolute bg-[#18181B]/85 border-2 border-dashed border-[#18181B] pointer-events-none z-30"
                   />
                 )}
 
@@ -774,7 +774,7 @@ export const CenterLiveCanvas: React.FC<CenterLiveCanvasProps> = ({
                     <polygon
                       points={quad.map((p) => `${p.x * 100},${p.y * 100}`).join(' ')}
                       fill="rgba(37, 99, 235, 0.08)"
-                      stroke="#2563EB"
+                      stroke="#18181B"
                       strokeWidth="0.6"
                       strokeDasharray="1.8 1.2"
                     />
@@ -798,7 +798,7 @@ export const CenterLiveCanvas: React.FC<CenterLiveCanvasProps> = ({
                         left: `${pt.x * 100}%`,
                         top: `${pt.y * 100}%`,
                       }}
-                      className="absolute -translate-x-1/2 -translate-y-1/2 w-4 h-4 rounded-full bg-[#FFFFFF] border-2 border-[#2563EB] shadow cursor-grab active:cursor-grabbing z-20 hover:scale-110 transition-transform"
+                      className="absolute -translate-x-1/2 -translate-y-1/2 w-4 h-4 rounded-full bg-[#FFFFFF] border-2 border-[#18181B] shadow cursor-grab active:cursor-grabbing z-20 hover:scale-110 transition-transform"
                     />
                   ))}
 
@@ -817,13 +817,13 @@ export const CenterLiveCanvas: React.FC<CenterLiveCanvasProps> = ({
                       width: `${crop.w * 100}%`,
                       height: `${crop.h * 100}%`,
                     }}
-                    className="absolute border-2 border-[#2563EB] bg-[#2563EB]/5 cursor-move z-20"
+                    className="absolute border-2 border-[#18181B] bg-[#18181B]/5 cursor-move z-20"
                   >
                     {/* Passport Head/Eye Guide Overlay */}
                     {(preset === 'passport-8up-4x6' || preset === 'passport-bg-4x6') && (
                       <div className="absolute inset-0 pointer-events-none flex flex-col items-center justify-center">
-                        <div className="w-[56%] h-[68%] rounded-full border border-dashed border-[#2563EB]/70" />
-                        <div className="absolute top-[42%] left-2 right-2 border-t border-dashed border-[#2563EB]/60" />
+                        <div className="w-[56%] h-[68%] rounded-full border border-dashed border-[#18181B]/70" />
+                        <div className="absolute top-[42%] left-2 right-2 border-t border-dashed border-[#18181B]/60" />
                       </div>
                     )}
 
@@ -846,7 +846,7 @@ export const CenterLiveCanvas: React.FC<CenterLiveCanvasProps> = ({
                             draggingCropRef.current = corner;
                             dragStartRef.current = { x: pt.x, y: pt.y, crop: { ...crop } };
                           }}
-                          className={`absolute w-3.5 h-3.5 rounded-sm bg-[#FFFFFF] border-2 border-[#2563EB] shadow ${posClass}`}
+                          className={`absolute w-3.5 h-3.5 rounded-sm bg-[#FFFFFF] border-2 border-[#18181B] shadow ${posClass}`}
                         />
                       );
                     })}
@@ -857,8 +857,8 @@ export const CenterLiveCanvas: React.FC<CenterLiveCanvasProps> = ({
 
             {/* Micro-Straighten ±15° Bar under Canvas */}
             {recipe && (
-              <div className="mt-3 bg-[#FFFFFF] border border-[#E2E8F0] rounded-lg px-3 py-1.5 shadow-sm flex items-center gap-3">
-                <span className="text-[11px] font-semibold text-[#475569]">
+              <div className="mt-3 bg-[#FFFFFF] border border-[#E5E1D8] rounded-lg px-3 py-1.5 shadow-sm flex items-center gap-3">
+                <span className="text-[11px] font-semibold text-[#57534E]">
                   Straighten (±15°)
                 </span>
                 <input
@@ -882,20 +882,20 @@ export const CenterLiveCanvas: React.FC<CenterLiveCanvasProps> = ({
                   }}
                   className="studio-slider w-40"
                 />
-                <span className="text-[11px] font-mono font-semibold text-[#0F172A] w-11 text-right">
+                <span className="text-[11px] font-mono font-semibold text-[#18181B] w-11 text-right">
                   {recipe.straightenDeg > 0 ? `+${recipe.straightenDeg}°` : `${recipe.straightenDeg}°`}
                 </span>
                 {recipe.straightenDeg !== 0 && (
                   <button
                     type="button"
                     onClick={() => onUpdateRecipe({ straightenDeg: 0 }, true)}
-                    className="text-[11px] font-medium text-[#2563EB] hover:underline"
+                    className="text-[11px] font-medium text-[#18181B] hover:underline"
                   >
                     Reset
                   </button>
                 )}
-                <span className="hidden md:inline text-[11px] text-[#64748B] border-l border-[#E2E8F0] pl-3">
-                  Hold <kbd className="px-1 py-0.5 bg-[#F1F5F9] border border-[#E2E8F0] rounded font-mono text-[10px]">Space</kbd> for Before
+                <span className="hidden md:inline text-[11px] text-[#78716C] border-l border-[#E5E1D8] pl-3">
+                  Hold <kbd className="px-1 py-0.5 bg-[#F4F2EC] border border-[#E5E1D8] rounded font-mono text-[10px]">Space</kbd> for Before
                 </span>
               </div>
             )}

@@ -56,10 +56,12 @@ import {
   ShopStats,
   SlotType,
 } from './types';
-import { Lock } from 'lucide-react';
+import { estimateOrderPrice } from './presets';
+import { Columns2, LayoutGrid, Lock, PanelRightClose, PanelRightOpen, Sparkles } from 'lucide-react';
 import { TopHeaderBar } from './components/TopHeaderBar';
-import { CustomerQueueBar, CustomerSession } from './components/CustomerQueueBar';
-import { LeftInputTray } from './components/LeftInputTray';
+import { CustomerSession } from './components/CustomerQueueBar';
+import { CounterHubPane, HubTab } from './components/CounterHubPane';
+import { CollageStudioCanvas } from './components/CollageStudioCanvas';
 import { CenterLiveCanvas } from './components/CenterLiveCanvas';
 import { PortalPresetOption, RightInspector } from './components/RightInspector';
 import { BottomPrintBar } from './components/BottomPrintBar';
@@ -117,6 +119,9 @@ const CounterWorkspace: React.FC = () => {
     () => getPresetConfig('doc-clean-a4').sheet
   );
   const [viewMode, setViewMode] = useState<'edit' | 'sheet'>('edit');
+  const [hubTab, setHubTab] = useState<HubTab>('files');
+  const [collageStudioOpen, setCollageStudioOpen] = useState<boolean>(false);
+  const [controlsOpen, setControlsOpen] = useState<boolean>(true);
   const [splitCompare, setSplitCompare] = useState<boolean>(false);
   const [holdBefore, setHoldBefore] = useState<boolean>(false);
   const [showHandles, setShowHandles] = useState<boolean>(false);
@@ -2389,6 +2394,26 @@ const CounterWorkspace: React.FC = () => {
     shopModalOpen,
   ]);
 
+  const handleSwapItems = useCallback((indexA: number, indexB: number) => {
+    setJob((prev) => {
+      if (!prev) return prev;
+      if (
+        indexA < 0 ||
+        indexB < 0 ||
+        indexA >= prev.items.length ||
+        indexB >= prev.items.length ||
+        indexA === indexB
+      ) {
+        return prev;
+      }
+      const next = [...prev.items];
+      const temp = next[indexA];
+      next[indexA] = next[indexB];
+      next[indexB] = temp;
+      return { ...prev, items: next };
+    });
+  }, []);
+
   const activeIsLowDpi = useMemo(() => {
     if (!activeItem) return false;
     if (activeItem.dpiStatus) return activeItem.dpiStatus === 'low';
@@ -2404,7 +2429,7 @@ const CounterWorkspace: React.FC = () => {
   }, [activeItem, preset, sheet.paper, sheet.passportSize]);
 
   return (
-    <div className="h-screen w-screen flex flex-col bg-[#F1F5F9] text-[#0F172A] overflow-hidden">
+    <div className="h-screen w-screen flex flex-col bg-[#F4F2EC] text-[#18181B] overflow-hidden">
       {/* Hidden File Picker */}
       <input
         ref={fileInputRef}
@@ -2414,134 +2439,318 @@ const CounterWorkspace: React.FC = () => {
         className="hidden"
         onChange={(e) => {
           const files = Array.from(e.target.files || []);
-          if (files.length > 0) handleFilesAdded(files);
+          if (files.length > 0) {
+            handleFilesAdded(files);
+            setHubTab('files');
+          }
           e.target.value = '';
         }}
       />
 
-      {/* Top Header Bar */}
+      {/* Unified Slim Editorial Header */}
       <TopHeaderBar
         jobId={job?.jobId ?? ''}
         ttlSecondsRemaining={ttlRemaining}
-        baseMode={baseMode}
-        splitCompare={splitCompare}
-        autoDetectMode={autoDetectMode}
         sheetsPrintedToday={shopStats.sheetsPrintedToday}
-        readyOrderCount={orders.filter((o) => o.status === 'ready').length}
-        scanning={scanning}
-        onOpenFiles={() => fileInputRef.current?.click()}
-        onPasteClipboard={handlePasteButton}
-        onOpenQrModal={() => setQrModalOpen(true)}
-        onScanWia={handleScanWia}
-        onToggleAutoDetect={() => setAutoDetectMode((v) => !v)}
-        onOpenOrdersModal={() => {
-          setOrdersModalOpen(true);
-          refreshOrders();
-        }}
-        onOpenShopDashboard={() => {
-          refreshShopData();
-          setShopModalOpen(true);
-        }}
-        onChangeMode={handleChangeMode}
-        onToggleSplitCompare={() => setSplitCompare((v) => !v)}
-        onEndAndWipe={handleEndAndWipe}
-        wiping={wiping}
-      />
-
-      {/* Multi-Tab Customer Queue Strip */}
-      <CustomerQueueBar
         tabs={tabs}
         activeTabId={activeTabId}
         onSelectTab={handleSelectTab}
         onNewTab={handleNewTab}
         onCloseTab={handleCloseTab}
+        onOpenQrModal={() => setQrModalOpen(true)}
+        onOpenShopDashboard={() => {
+          refreshShopData();
+          setShopModalOpen(true);
+        }}
+        onEndAndWipe={handleEndAndWipe}
+        wiping={wiping}
       />
 
-      {/* Main 3-Column Workspace */}
+      {/* Dual-View Counter Dashboard */}
       <div className="flex-1 min-h-0 flex overflow-hidden">
-        <LeftInputTray
+        {/* Left Counter Hub: Live Queue | Files */}
+        <CounterHubPane
+          activeTab={hubTab}
+          onChangeTab={(tab) => {
+            setHubTab(tab);
+            if (tab === 'queue') refreshOrders({ silent: true });
+          }}
+          orders={orders}
+          ordersLoading={ordersLoading}
+          currency={shopPricing.currency}
+          onRefreshOrders={() => refreshOrders()}
+          onOpenOrder={(order) => {
+            handleOpenOrder(order);
+            if (order.preset === 'collage') {
+              setCollageStudioOpen(true);
+            } else {
+              setCollageStudioOpen(false);
+            }
+          }}
+          onMarkOrderPrinted={handleMarkOrderPrinted}
+          onWipeOrder={handleWipeOrder}
           items={job?.items ?? []}
           activeItemId={activeItem?.itemId ?? null}
           baseMode={baseMode}
           preset={preset}
           paper={sheet.paper}
           passportSize={sheet.passportSize}
-          onSelectItem={(id) => setActiveItemId(id)}
+          scanning={scanning}
+          loadingSample={loadingSample}
+          onSelectItem={(id) => {
+            setActiveItemId(id);
+            if (collageStudioOpen) setCollageStudioOpen(false);
+          }}
           onAssignSlot={handleAssignSlot}
           onSplitItem={handleSplitItem}
           onRemoveItem={handleRemoveItem}
           onDropFiles={handleFilesAdded}
           onOpenFiles={() => fileInputRef.current?.click()}
+          onPasteClipboard={handlePasteButton}
+          onScanWia={handleScanWia}
           onOpenQrModal={() => setQrModalOpen(true)}
-          onLoadSample={handleLoadSample}
-          loadingSample={loadingSample}
+          onLoadSample={(sampleType) => {
+            setHubTab('files');
+            handleLoadSample(sampleType);
+          }}
         />
 
-        <CenterLiveCanvas
-          item={activeItem}
-          baseMode={baseMode}
-          preset={preset}
-          sheet={sheet}
-          viewMode={viewMode}
-          splitCompare={splitCompare}
-          holdBefore={holdBefore}
-          showHandles={showHandles}
-          sheetPreviewUrl={sheetPreviewUrl}
-          sheetPreviewLoading={sheetPreviewLoading}
-          sheetPreviewError={sheetPreviewError}
-          aiStatusText={aiStatusText}
-          onChangeViewMode={setViewMode}
-          onToggleHandles={() => setShowHandles((v) => !v)}
-          onExitSplitCompare={() => setSplitCompare(false)}
-          onRefreshSheetPreview={fetchSheetPreview}
-          onRunAutoProcess={handleRunAutoProcess}
-          onApplyGeometry={handleApplyGeometry}
-          onSplitItem={handleSplitItem}
-          onUpdateRecipe={handleUpdateRecipe}
-        />
+        {/* Right Instant-Print Workspace */}
+        <div className="flex-1 min-w-0 min-h-0 relative flex flex-col overflow-hidden">
+          {/* Sleek Workspace Mode Strip */}
+          <div className="h-11 shrink-0 bg-[#FAF9F6] border-b border-[#E5E1D8] px-3.5 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1 p-0.5 rounded-lg bg-[#EFECE5] border border-[#E5E1D8]">
+              <button
+                type="button"
+                onClick={() => {
+                  setCollageStudioOpen(false);
+                  setViewMode('edit');
+                }}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-all ${
+                  !collageStudioOpen && viewMode === 'edit'
+                    ? 'bg-[#FFFFFF] text-[#18181B] shadow-[0_1px_2px_rgba(24,24,27,0.08)]'
+                    : 'text-[#57534E] hover:text-[#18181B]'
+                }`}
+              >
+                Edit
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setCollageStudioOpen(false);
+                  setViewMode('sheet');
+                }}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-all ${
+                  !collageStudioOpen && viewMode === 'sheet'
+                    ? 'bg-[#FFFFFF] text-[#18181B] shadow-[0_1px_2px_rgba(24,24,27,0.08)]'
+                    : 'text-[#57534E] hover:text-[#18181B]'
+                }`}
+              >
+                Sheet Preview
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setCollageStudioOpen(true);
+                  if (preset !== 'collage') {
+                    handleSelectPreset('collage');
+                  }
+                }}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-semibold transition-all ${
+                  collageStudioOpen
+                    ? 'bg-[#18181B] text-white shadow-sm'
+                    : 'text-[#57534E] hover:text-[#18181B]'
+                }`}
+              >
+                <LayoutGrid className="w-3 h-3" />
+                <span>Collage Studio</span>
+              </button>
+            </div>
 
-        <RightInspector
-          preset={preset}
-          recipe={activeRecipe}
-          sheet={sheet}
-          hasItem={Boolean(activeItem)}
-          itemCount={job?.items.length ?? 0}
-          isLowDpi={activeIsLowDpi}
-          portalExporting={portalExporting}
-          onSelectPreset={handleSelectPreset}
-          onChangePassportSize={handleChangePassportSize}
-          onToggleAadhaarCutout={handleToggleAadhaarCutout}
-          onPortalExport={handlePortalExport}
-          onUpdateRecipe={handleUpdateRecipe}
-          onResetAdjustments={handleResetAdjustments}
-          onApplyManualProcess={handleApplyManualProcess}
-          onUpdateSheet={(patch) => setSheet((prev) => ({ ...prev, ...patch }))}
-          onSwapFrontBack={handleSwapFrontBack}
-        />
+            <div className="flex items-center gap-1.5">
+              <div className="hidden lg:flex items-center gap-0.5 p-0.5 rounded-lg bg-[#EFECE5] border border-[#E5E1D8]">
+                {(['doc', 'id', 'photo'] as const).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => handleChangeMode(m)}
+                    className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase transition-colors ${
+                      baseMode === m
+                        ? 'bg-[#FFFFFF] text-[#18181B] shadow-[0_1px_2px_rgba(24,24,27,0.06)]'
+                        : 'text-[#57534E] hover:text-[#18181B]'
+                    }`}
+                  >
+                    {m}
+                  </button>
+                ))}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setAutoDetectMode((v) => !v)}
+                className={`hidden sm:inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-semibold transition-colors ${
+                  autoDetectMode
+                    ? 'bg-[#ECFDF5] border-[#A7F3D0] text-[#065F46]'
+                    : 'bg-[#FFFFFF] border-[#E5E1D8] text-[#57534E]'
+                }`}
+                title="Auto-detect document / ID / portrait mode"
+              >
+                <Sparkles className="w-3 h-3" />
+                <span>Auto AI</span>
+              </button>
+
+              {!collageStudioOpen && (
+                <button
+                  type="button"
+                  onClick={() => setSplitCompare((v) => !v)}
+                  className={`hidden sm:inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-semibold transition-colors ${
+                    splitCompare
+                      ? 'bg-[#18181B] border-[#18181B] text-white'
+                      : 'bg-[#FFFFFF] border-[#E5E1D8] text-[#57534E] hover:text-[#18181B]'
+                  }`}
+                  title="Before / After split compare"
+                >
+                  <Columns2 className="w-3 h-3" />
+                  <span>Compare</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setControlsOpen((v) => !v)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#E5E1D8] bg-[#FFFFFF] hover:bg-[#F4F2EC] text-[11px] font-semibold text-[#18181B] transition-colors"
+                title={controlsOpen ? 'Hide Controls Drawer' : 'Show Controls Drawer'}
+              >
+                {controlsOpen ? (
+                  <PanelRightClose className="w-3.5 h-3.5 text-[#57534E]" />
+                ) : (
+                  <PanelRightOpen className="w-3.5 h-3.5 text-[#57534E]" />
+                )}
+                <span>Controls</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="flex-1 min-h-0 flex overflow-hidden">
+            {collageStudioOpen ? (
+              <CollageStudioCanvas
+                items={job?.items ?? []}
+                paper={sheet.paper}
+                collage={
+                  sheet.collage ?? {
+                    template: '4-grid',
+                    orientation: 'portrait',
+                    gapMm: 3,
+                    bgColor: '#FFFFFF',
+                    fitMode: 'fill',
+                  }
+                }
+                cutMarks={sheet.cutMarks}
+                estimatedPrice={`${shopPricing.currency}${estimateOrderPrice(
+                  shopPricing,
+                  'collage',
+                  job?.items.length ?? 0,
+                  sheet.copies
+                )}`}
+                onUpdateCollage={(patch) =>
+                  setSheet((prev) => ({
+                    ...prev,
+                    collage: {
+                      template: prev.collage?.template ?? '4-grid',
+                      orientation: prev.collage?.orientation ?? 'portrait',
+                      gapMm: prev.collage?.gapMm ?? 3,
+                      bgColor: prev.collage?.bgColor ?? '#FFFFFF',
+                      fitMode: prev.collage?.fitMode ?? 'fill',
+                      ...patch,
+                    },
+                  }))
+                }
+                onChangePaper={(nextPaper) => setSheet((prev) => ({ ...prev, paper: nextPaper }))}
+                onToggleCutMarks={() => setSheet((prev) => ({ ...prev, cutMarks: !prev.cutMarks }))}
+                onSwapItems={handleSwapItems}
+                onRemoveItem={handleRemoveItem}
+                onAddFiles={() => fileInputRef.current?.click()}
+                onPrintCollage={handlePrintNow}
+              />
+            ) : (
+              <CenterLiveCanvas
+                item={activeItem}
+                baseMode={baseMode}
+                preset={preset}
+                sheet={sheet}
+                viewMode={viewMode}
+                splitCompare={splitCompare}
+                holdBefore={holdBefore}
+                showHandles={showHandles}
+                sheetPreviewUrl={sheetPreviewUrl}
+                sheetPreviewLoading={sheetPreviewLoading}
+                sheetPreviewError={sheetPreviewError}
+                aiStatusText={aiStatusText}
+                onChangeViewMode={setViewMode}
+                onToggleHandles={() => setShowHandles((v) => !v)}
+                onExitSplitCompare={() => setSplitCompare(false)}
+                onRefreshSheetPreview={fetchSheetPreview}
+                onRunAutoProcess={handleRunAutoProcess}
+                onApplyGeometry={handleApplyGeometry}
+                onSplitItem={handleSplitItem}
+                onUpdateRecipe={handleUpdateRecipe}
+              />
+            )}
+
+            {/* Collapsible Right Studio Controls Drawer */}
+            {controlsOpen && (
+              <RightInspector
+                preset={preset}
+                recipe={activeRecipe}
+                sheet={sheet}
+                hasItem={Boolean(activeItem)}
+                itemCount={job?.items.length ?? 0}
+                isLowDpi={activeIsLowDpi}
+                portalExporting={portalExporting}
+                onSelectPreset={(nextPreset) => {
+                  handleSelectPreset(nextPreset);
+                  if (nextPreset === 'collage') {
+                    setCollageStudioOpen(true);
+                  } else {
+                    setCollageStudioOpen(false);
+                  }
+                }}
+                onChangePassportSize={handleChangePassportSize}
+                onToggleAadhaarCutout={handleToggleAadhaarCutout}
+                onPortalExport={handlePortalExport}
+                onUpdateRecipe={handleUpdateRecipe}
+                onResetAdjustments={handleResetAdjustments}
+                onApplyManualProcess={handleApplyManualProcess}
+                onUpdateSheet={(patch) => setSheet((prev) => ({ ...prev, ...patch }))}
+                onSwapFrontBack={handleSwapFrontBack}
+              />
+            )}
+          </div>
+
+          {/* Floating Command Dock */}
+          <BottomPrintBar
+            sheet={sheet}
+            preset={preset}
+            hasItems={(job?.items.length ?? 0) > 0}
+            hasJob={Boolean(job?.jobId)}
+            itemCount={job?.items.length ?? 0}
+            profiles={printerProfiles}
+            activeProfileId={activeProfileId}
+            silentPrint={silentPrint}
+            printing={printing}
+            printingReceipt={printingReceipt}
+            receiptWidthMm={receiptWidthMm}
+            exporting={exporting}
+            onToggleSilentPrint={setSilentPrint}
+            onSelectProfile={handleSelectProfile}
+            onExportJpg={() => handleExport('jpeg')}
+            onExportPdf={() => handleExport('pdf')}
+            onExportBatchPdf={() => handleExport('batch-pdf')}
+            onPrintReceipt={handlePrintReceipt}
+            onPrintNow={handlePrintNow}
+          />
+        </div>
       </div>
-
-      {/* Bottom 1-Click Print Bar */}
-      <BottomPrintBar
-        sheet={sheet}
-        preset={preset}
-        hasItems={(job?.items.length ?? 0) > 0}
-        hasJob={Boolean(job?.jobId)}
-        itemCount={job?.items.length ?? 0}
-        profiles={printerProfiles}
-        activeProfileId={activeProfileId}
-        silentPrint={silentPrint}
-        printing={printing}
-        printingReceipt={printingReceipt}
-        receiptWidthMm={receiptWidthMm}
-        exporting={exporting}
-        onToggleSilentPrint={setSilentPrint}
-        onSelectProfile={handleSelectProfile}
-        onExportJpg={() => handleExport('jpeg')}
-        onExportPdf={() => handleExport('pdf')}
-        onExportBatchPdf={() => handleExport('batch-pdf')}
-        onPrintReceipt={handlePrintReceipt}
-        onPrintNow={handlePrintNow}
-      />
 
       {/* QR Upload Modal */}
       {qrModalOpen && job && (
@@ -2590,25 +2799,25 @@ const CounterWorkspace: React.FC = () => {
       {/* Optional SHOP_PIN Counter Unlock Gate */}
       {pinRequired && !pinUnlocked && (
         <div
-          className="fixed inset-0 z-50 bg-[#F1F5F9]/95 backdrop-blur-sm flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-[#F4F2EC]/95 backdrop-blur-sm flex items-center justify-center p-4"
           role="dialog"
           aria-modal="true"
           aria-labelledby="pin-gate-title"
         >
           <form
             onSubmit={handleUnlockPin}
-            className="bg-[#FFFFFF] border border-[#E2E8F0] rounded-xl shadow-xl max-w-sm w-full p-5 space-y-4"
+            className="bg-[#FFFFFF] border border-[#E5E1D8] rounded-2xl shadow-xl max-w-sm w-full p-6 space-y-4"
           >
-            <div className="flex items-center gap-2.5">
-              <div className="w-9 h-9 rounded-lg bg-[#EFF6FF] text-[#2563EB] flex items-center justify-center border border-[#BFDBFE]">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-[#18181B] text-[#FAF9F6] flex items-center justify-center">
                 <Lock className="w-4 h-4" />
               </div>
               <div>
-                <h3 id="pin-gate-title" className="text-sm font-bold text-[#0F172A]">
-                  DocPrint Counter Locked
+                <h3 id="pin-gate-title" className="font-editorial text-base font-bold text-[#18181B]">
+                  Counter Locked
                 </h3>
-                <p className="text-xs text-[#475569]">
-                  Enter shop operator PIN to start a customer job
+                <p className="text-xs text-[#78716C]">
+                  Enter operator PIN to access customer jobs
                 </p>
               </div>
             </div>
@@ -2620,17 +2829,17 @@ const CounterWorkspace: React.FC = () => {
                 value={pinInput}
                 onChange={(e) => setPinInput(e.target.value)}
                 placeholder="Enter Counter PIN"
-                className="w-full rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-sm font-mono text-[#0F172A] focus:outline-none focus:border-[#2563EB]"
+                className="w-full rounded-xl border border-[#E5E1D8] bg-[#FAF9F6] px-3 py-2.5 text-sm font-mono text-[#18181B] focus:outline-none focus:border-[#18181B]"
               />
               {pinError && (
-                <p className="text-xs font-medium text-[#DC2626] mt-1.5">{pinError}</p>
+                <p className="text-xs font-medium text-[#B91C1C] mt-1.5">{pinError}</p>
               )}
             </div>
 
             <button
               type="submit"
               disabled={pinChecking}
-              className="w-full py-2 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-bold shadow-sm disabled:opacity-50"
+              className="w-full py-2.5 rounded-xl bg-[#18181B] hover:bg-[#059669] text-white text-xs font-bold shadow-sm transition-colors disabled:opacity-50"
             >
               {pinChecking ? 'Verifying...' : 'Unlock Counter'}
             </button>
@@ -2638,9 +2847,9 @@ const CounterWorkspace: React.FC = () => {
         </div>
       )}
 
-      {/* Subtle Light-Only Toast */}
+      {/* Editorial Toast */}
       {toast && (
-        <div className="fixed bottom-16 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-lg bg-[#FFFFFF] border border-[#CBD5E1] shadow-lg text-xs font-semibold text-[#0F172A]">
+        <div className="fixed bottom-20 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full bg-[#18181B] text-[#FAF9F6] shadow-lg text-xs font-semibold">
           {toast}
         </div>
       )}
